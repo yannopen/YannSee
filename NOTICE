@@ -1,0 +1,37 @@
+YannSee
+Copyright 2026 yannopen
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The YannSee executable is built from Rust crates that are statically linked
+into it. Most of them are under permissive licenses (MIT, Apache-2.0, BSD,
+Zlib, ISC, Unlicense). The following components carry additional terms:
+
+--------------------------------------------------------------------------------
+rawler (RAW decoding) - GNU Lesser General Public License v2.1 (LGPL-2.1)
+--------------------------------------------------------------------------------
+Source code: https://github.com/dnglab/dnglab (crate "rawler" 0.8.0,
+https://crates.io/crates/rawler).
+
+YannSee uses rawler as an unmodified library. In accordance with the LGPL-2.1,
+you may rebuild YannSee with a modified version of rawler: the complete source
+of YannSee is available at https://github.com/yannopen/YannSee and builds with
+`cargo build --release` (point Cargo to your copy of rawler with a
+`[patch.crates-io]` section in Cargo.toml).
+
+--------------------------------------------------------------------------------
+Fonts embedded through egui (crate "epaint_default_fonts")
+--------------------------------------------------------------------------------
+* Ubuntu Light - Ubuntu Font Licence 1.0
+* Hack Regular - MIT License (Copyright 2018 Source Foundry Authors), with parts
+  from DejaVu (public domain) and Bitstream Vera (Bitstream Vera License)
+* Noto Emoji - SIL Open Font License 1.1
+* emoji-icon-font (subset "egui-icons") - MIT License
+
+The full license texts are distributed with the crate:
+https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts/fonts
+
+--------------------------------------------------------------------------------
+Unicode data (crates "unicode-ident", "unicode-properties") - Unicode License v3
+--------------------------------------------------------------------------------
+Copyright (c) Unicode, Inc. https://www.unicode.org/license.txt

@@ -2,6 +2,8 @@
 name = "yannsee"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/yannopen/YannSee"
 
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }

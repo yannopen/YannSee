@@ -71,3 +71,8 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 * `CLAUDE.md` : architecture, cache, pipeline couleur, tests, diagnostic (`YANNSEE_TRACE`), limites connues.
 * `VLUT_SPEC.md` : format binaire des LUT et script de génération OpenColorIO.
 * `docs/PORTAGE_MAC.md` : brief pour un portage macOS Apple Silicon.
+
+## Licence
+
+Apache 2.0 (voir `LICENSE`). L'exécutable inclut la bibliothèque `rawler` (lecture des RAW), sous LGPL 2.1, et des
+polices sous licences libres : détails et code source dans `NOTICE`.
