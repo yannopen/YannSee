@@ -5,6 +5,11 @@ JPEG, PNG, WebP, TIFF, BMP, GIF, TGA, OpenEXR, Radiance HDR et RAW (dont Fujifil
 
 ## Installation
 
+**Exécutable prêt à l'emploi** : page [Releases](https://github.com/yannopen/YannSee/releases/latest)
+(`YannSee-vX.Y.Z-windows-x64.zip`, Windows 10/11 x64). Extraire `yannsee.exe` dans un dossier.
+
+**Depuis les sources** :
+
 ```powershell
 cargo build --release
 ```
