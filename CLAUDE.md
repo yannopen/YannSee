@@ -1,7 +1,7 @@
 # CLAUDE.md — Architecture & Spécifications Techniques de YannSee
 
 > État au 2026-11-25 : phases 1 et 2 terminées et utilisées au quotidien (Windows 11).
-> Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
+> Dépôt public : https://github.com/yannopen/YannSee (`main`). Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
 
 ## 1. Vision & Philosophie du Projet
 Visionneuse d'images ultra-légère et instantanée sous Windows, inspirée de l'ergonomie d'ACDSee (versions DOS / Win95),
@@ -169,6 +169,8 @@ docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
   Tester avec une **copie de l'exe** dans un dossier temporaire et des **copies** d'images.
 * Pas d'envoi de touches / clics simulés quand l'utilisateur travaille sur le PC.
 * Après un changement notable : mettre à jour ce fichier, `README.md`, et `C:\proj\INDEX.md`.
+* Dépôt **public** : ne jamais committer de données personnelles (chemins du NAS, `basket.txt`, `config.toml`,
+  images de l'utilisateur). Commits signés `yannopen <yannopen@users.noreply.github.com>` (config locale du dépôt).
 
 ## 9. Limites connues / pistes
 * Démarrage : la fenêtre apparaît après ~0,5 s (initialisation DX12 de la RTX 3080 portable), loin de l'objectif
