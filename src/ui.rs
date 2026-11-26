@@ -1,0 +1,392 @@
+//! Minimal overlay (egui): HUD, Basket badge, context menu, settings and
+//! short messages.
+//!
+//! egui is only initialised when first needed (Tab key, Ctrl+B, right click):
+//! it costs nothing at startup.
+
+use std::time::{Duration, Instant};
+
+use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Order, Pos2, RichText, Vec2};
+use winit::window::Window;
+
+use crate::config::{Config, MAX_RAM_MB, MIN_RAM_MB};
+
+/// egui primitives ready to be drawn by the renderer.
+pub struct EguiFrame {
+    pub primitives: Vec<egui::ClippedPrimitive>,
+    pub textures: egui::TexturesDelta,
+    pub pixels_per_point: f32,
+}
+
+/// egui context + winit binding.
+pub struct Overlay {
+    ctx: Context,
+    state: egui_winit::State,
+}
+
+impl Overlay {
+    pub fn new(window: &Window, max_texture_side: usize) -> Self {
+        let ctx = Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let state = egui_winit::State::new(
+            ctx.clone(),
+            egui::ViewportId::ROOT,
+            window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(max_texture_side),
+        );
+        Self { ctx, state }
+    }
+
+    /// Passes an event to egui. `true` if egui consumed it (click on the menu…).
+    pub fn on_window_event(&mut self, window: &Window, event: &winit::event::WindowEvent) -> (bool, bool) {
+        let r = self.state.on_window_event(window, event);
+        (r.consumed, r.repaint)
+    }
+
+    /// egui expects keyboard input (settings text field).
+    pub fn wants_keyboard(&self) -> bool {
+        self.ctx.egui_wants_keyboard_input()
+    }
+
+    pub fn wants_pointer(&self) -> bool {
+        self.ctx.egui_wants_pointer_input() || self.ctx.egui_is_using_pointer()
+    }
+
+    /// Runs one UI pass. Returns the primitives and `true` if egui wants another
+    /// frame right away (animation, hover…).
+    pub fn run(&mut self, window: &Window, ui: impl FnMut(&Context)) -> (EguiFrame, bool) {
+        let input = self.state.take_egui_input(window);
+        let out = self.ctx.run_pass(input, ui);
+        self.state.handle_platform_output(window, out.platform_output);
+        let repaint = out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
+        let primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        (EguiFrame { primitives, textures: out.textures_delta, pixels_per_point: out.pixels_per_point }, repaint)
+    }
+}
+
+/// What the UI asks the application to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiAction {
+    ToggleImageBasket,
+    ToggleSpectrum,
+    ToggleNegative,
+    CopyBasket,
+    ClearBasket,
+    SelectLut,
+    DisableLut,
+    OpenSettings,
+    SaveSettings(Config),
+    RegisterFileTypes,
+    UnregisterFileTypes,
+}
+
+/// UI state (outside egui).
+#[derive(Default)]
+pub struct UiState {
+    pub hud: bool,
+    /// Context menu open at this position (egui points).
+    pub menu_at: Option<Pos2>,
+    /// Settings window open, with the value being edited (MB).
+    pub settings: Option<Config>,
+    pub toast: Option<(String, Instant)>,
+    /// Basket copy in progress.
+    pub copy: Option<CopyState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyState {
+    /// Folder picker dialog open.
+    Choosing,
+    Running {
+        done: usize,
+        total: usize,
+    },
+}
+
+pub const TOAST_DURATION: Duration = Duration::from_millis(2500);
+
+impl UiState {
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    /// Should the toast still be shown?
+    pub fn toast_active(&self) -> bool {
+        self.toast.as_ref().is_some_and(|(_, t)| t.elapsed() < TOAST_DURATION)
+    }
+
+    /// Is there an overlay to draw?
+    pub fn needs_overlay(&self, in_basket: bool) -> bool {
+        self.hud
+            || self.menu_at.is_some()
+            || self.settings.is_some()
+            || self.toast_active()
+            || self.copy.is_some()
+            || in_basket
+    }
+
+    /// Closes menu / settings. `true` if there was something to close.
+    pub fn close_popups(&mut self) -> bool {
+        let had = self.menu_at.is_some() || self.settings.is_some();
+        self.menu_at = None;
+        self.settings = None;
+        had
+    }
+}
+
+/// Information shown by the HUD and the badge.
+pub struct Info {
+    pub name: String,
+    pub index: Option<(usize, usize)>,
+    pub full_size: Option<(u32, u32)>,
+    pub source: &'static str,
+    pub linear: bool,
+    pub showing_full: bool,
+    pub lut: Option<String>,
+    pub zoom_pct: f32,
+    pub cache_fit: (usize, usize),
+    pub cache_full: (usize, usize),
+    pub max_ram_mb: u32,
+    pub basket_count: usize,
+    pub in_basket: bool,
+    /// Single-channel image: (min, max) range of its values.
+    pub mono: Option<(f32, f32)>,
+    /// Range spread by the spectrum mode (displayed image).
+    pub range: Option<(f32, f32)>,
+    /// Spectrum mode requested (S key).
+    pub spectrum: bool,
+    /// Negative mode requested (I key).
+    pub negative: bool,
+}
+
+const PANEL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 170);
+const TEXT: Color32 = Color32::from_gray(210);
+const DIM: Color32 = Color32::from_gray(140);
+const GOLD: Color32 = Color32::from_rgb(240, 196, 64);
+
+fn panel() -> Frame {
+    Frame::new().fill(PANEL).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(10, 6))
+}
+
+fn mb(bytes: usize) -> String {
+    format!("{} Mo", bytes >> 20)
+}
+
+/// Draws the UI and returns the requested actions.
+pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
+    let mut actions = Vec::new();
+
+    // --- HUD (top left) -------------------------------------------------------
+    if st.hud {
+        egui::Area::new(Id::unique("hud"))
+            .anchor(Align2::LEFT_TOP, Vec2::new(16.0, 16.0))
+            .interactable(false)
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                panel().show(ui, |ui| {
+                    let line = |ui: &mut egui::Ui, label: &str, value: String| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{label:<9}")).monospace().color(DIM));
+                            ui.label(RichText::new(value).monospace().color(TEXT));
+                        });
+                    };
+                    let pos = info.index.map(|(i, n)| format!("  [{}/{}]", i + 1, n)).unwrap_or_default();
+                    line(ui, "Fichier", format!("{}{pos}", info.name));
+                    if let Some((w, h)) = info.full_size {
+                        let mp = w as f64 * h as f64 / 1e6;
+                        line(ui, "Taille", format!("{w} × {h}  ({mp:.1} Mpx)  zoom {:.0} %", info.zoom_pct));
+                    }
+                    let space = if info.linear { "linéaire Rec.709 (f16)" } else { "sRGB 8 bits" };
+                    line(ui, "Couleur", format!("{} — {space}", info.source));
+                    let lut = match (&info.lut, info.linear) {
+                        (Some(name), true) => format!("{name} (active)"),
+                        (Some(name), false) => format!("{name} (inactive : image SDR)"),
+                        (None, _) => "aucune".into(),
+                    };
+                    line(ui, "LUT", lut);
+                    if let Some((lo, hi)) = info.mono {
+                        let mode = if info.spectrum { "spectre (S)" } else { "noir et blanc (S : spectre)" };
+                        line(ui, "Canal", format!("monocanal, valeurs {lo:.4} → {hi:.4} · {mode}"));
+                    } else if let (true, Some((lo, hi))) = (info.spectrum, info.range) {
+                        line(ui, "Spectre", format!("moyenne R, V, B, {lo:.4} → {hi:.4} (S)"));
+                    }
+                    if info.negative {
+                        let then = if info.spectrum { ", puis spectre" } else { "" };
+                        line(ui, "Filtre", format!("négatif (I){then}"));
+                    }
+                    line(
+                        ui,
+                        "Cache",
+                        format!(
+                            "écran {} ({} img) · pleine déf {} ({} img) · max {} Mo{}",
+                            mb(info.cache_fit.0),
+                            info.cache_fit.1,
+                            mb(info.cache_full.0),
+                            info.cache_full.1,
+                            info.max_ram_mb,
+                            if info.showing_full { "" } else { " · affichage : version écran" }
+                        ),
+                    );
+                    line(ui, "Basket", format!("{} image(s)", info.basket_count));
+                });
+            });
+    }
+
+    // --- Basket badge (top right) --------------------------------------------------
+    if info.in_basket || st.copy.is_some() {
+        egui::Area::new(Id::unique("basket"))
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-16.0, 16.0))
+            .interactable(false)
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                panel().show(ui, |ui| {
+                    if info.in_basket {
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.5, GOLD);
+                            ui.label(RichText::new(format!("Basket · {}", info.basket_count)).color(GOLD).strong());
+                        });
+                    }
+                    match st.copy {
+                        Some(CopyState::Choosing) => {
+                            ui.label(RichText::new("Copy Basket : choix du dossier…").color(TEXT));
+                        }
+                        Some(CopyState::Running { done, total }) => {
+                            ui.label(RichText::new(format!("Copie {done}/{total}…")).color(TEXT));
+                        }
+                        None => {}
+                    }
+                });
+            });
+    }
+
+    // --- Short message (bottom centre) -------------------------------------------------
+    if let Some((msg, _)) = st.toast.as_ref().filter(|_| st.toast_active()) {
+        egui::Area::new(Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -32.0))
+            .interactable(false)
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                panel().show(ui, |ui| ui.label(RichText::new(msg).color(TEXT)));
+            });
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    // --- Context menu (right click) ------------------------------------------------
+    if let Some(pos) = st.menu_at {
+        let n = info.basket_count;
+        let mut spectrum_clicked = false;
+        let mut negative_clicked = false;
+        let resp =
+            egui::Area::new(Id::unique("context-menu")).fixed_pos(pos).order(Order::Foreground).show(ctx, |ui| {
+                Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(240.0);
+                    let mut pick = |ui: &mut egui::Ui, enabled: bool, label: String, action: UiAction| {
+                        if ui.add_enabled(enabled, egui::Button::new(label).frame(false)).clicked() {
+                            actions.push(action);
+                        }
+                    };
+                    let toggle = if info.in_basket { "Remove image from Basket" } else { "Add image to Basket" };
+                    pick(ui, info.full_size.is_some(), format!("{toggle}   (Ctrl+B)"), UiAction::ToggleImageBasket);
+                    let mut on = info.spectrum;
+                    if ui.checkbox(&mut on, "Spectrum mode   (S)").changed() {
+                        spectrum_clicked = true;
+                    }
+                    let mut neg = info.negative;
+                    if ui.checkbox(&mut neg, "Negative mode   (I)").changed() {
+                        negative_clicked = true;
+                    }
+                    ui.separator();
+                    pick(
+                        ui,
+                        n > 0 && st.copy.is_none(),
+                        format!("Copy Basket to Folder…  ({n})"),
+                        UiAction::CopyBasket,
+                    );
+                    pick(ui, n > 0, "Clear Basket".into(), UiAction::ClearBasket);
+                    ui.separator();
+                    pick(ui, true, "Select Color LUT (.vlut)…".into(), UiAction::SelectLut);
+                    if info.lut.is_some() {
+                        pick(ui, true, "Disable LUT".into(), UiAction::DisableLut);
+                    }
+                    ui.separator();
+                    pick(ui, true, "Settings (Max RAM Cache)…".into(), UiAction::OpenSettings);
+                });
+            });
+        if spectrum_clicked {
+            actions.push(UiAction::ToggleSpectrum);
+        }
+        if negative_clicked {
+            actions.push(UiAction::ToggleNegative);
+        }
+        // Closing: picking an entry here; left click elsewhere or Escape (main.rs).
+        let _ = resp;
+        if !actions.is_empty() {
+            st.menu_at = None;
+        }
+    }
+
+    // --- Settings -------------------------------------------------------------------------
+    if let Some(mut cfg) = st.settings {
+        let mut close = false;
+        egui::Window::new("Settings")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Budget RAM total du cache d'images :");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.max_ram_mb)
+                        .range(MIN_RAM_MB..=MAX_RAM_MB)
+                        .speed(32)
+                        .suffix(" Mo"),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} Mo pour les versions écran, {} Mo pour la pleine définition.",
+                        cfg.max_ram_mb / 2,
+                        cfg.max_ram_mb - cfg.max_ram_mb / 2
+                    ))
+                    .color(DIM),
+                );
+                ui.separator();
+                ui.checkbox(
+                    &mut cfg.select_in_explorer,
+                    "À la fermeture, sélectionner la dernière image vue dans l'Explorateur",
+                );
+                ui.label(RichText::new("Enregistré dans config.toml, à côté de l'exécutable.").color(DIM));
+                ui.separator();
+                ui.label("Fichiers images dans Windows :");
+                ui.horizontal(|ui| {
+                    if ui.button("Associer à YannSee (icône)").clicked() {
+                        actions.push(UiAction::RegisterFileTypes);
+                    }
+                    if ui.button("Retirer").clicked() {
+                        actions.push(UiAction::UnregisterFileTypes);
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Windows demande ensuite de confirmer une fois YannSee comme application par défaut (« Ouvrir avec » ou Paramètres > Applications par défaut).",
+                    )
+                    .color(DIM),
+                );
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Enregistrer").clicked() {
+                        actions.push(UiAction::SaveSettings(cfg));
+                        close = true;
+                    }
+                    if ui.button("Annuler").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        st.settings = if close { None } else { Some(cfg) };
+    }
+
+    actions
+}

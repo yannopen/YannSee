@@ -1,0 +1,303 @@
+//! Global viewer state: file list, current image, zoom/pan.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::renderer::ViewTransform;
+
+/// Factor applied by `+` / `-`.
+pub const ZOOM_STEP: f32 = 1.25;
+const MIN_SCALE: f32 = 0.01;
+const MAX_SCALE: f32 = 64.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZoomMode {
+    /// Whole image fitted to the screen, aspect ratio kept (default mode).
+    Fit,
+    /// Fixed scale: screen pixels per image pixel.
+    Manual(f32),
+}
+
+pub struct App {
+    /// Images of the current folder, natural sort. Empty until the scan arrives.
+    pub files: Vec<PathBuf>,
+    pub index: Option<usize>,
+    /// File currently requested / displayed.
+    pub current_path: Option<PathBuf>,
+    /// Size of the displayed image (None = nothing on screen).
+    pub image_size: Option<(u32, u32)>,
+    pub zoom: ZoomMode,
+    /// Image point (in image pixels) placed at the centre of the screen.
+    pub center: (f32, f32),
+    pub screen: (u32, u32),
+    /// Selection basket (Ctrl+B), in memory only.
+    pub basket: HashSet<PathBuf>,
+}
+
+impl App {
+    pub fn new(initial: Option<PathBuf>) -> Self {
+        Self {
+            files: Vec::new(),
+            index: None,
+            current_path: initial,
+            image_size: None,
+            zoom: ZoomMode::Fit,
+            center: (0.0, 0.0),
+            screen: (1, 1),
+            basket: HashSet::new(),
+        }
+    }
+
+    /// File at `index + delta` (clamped, no wrap-around). `None` if unchanged.
+    pub fn step(&mut self, delta: isize) -> Option<PathBuf> {
+        let i = self.index? as isize;
+        let last = self.files.len() as isize - 1;
+        let j = (i + delta).clamp(0, last.max(0));
+        if j == i {
+            return None;
+        }
+        self.go_to(j as usize)
+    }
+
+    pub fn go_to(&mut self, j: usize) -> Option<PathBuf> {
+        if j >= self.files.len() || Some(j) == self.index {
+            return None;
+        }
+        self.index = Some(j);
+        let p = self.files[j].clone();
+        self.current_path = Some(p.clone());
+        Some(p)
+    }
+
+    /// Adds or removes the current image from the Basket. Returns `true` if it is in it.
+    pub fn toggle_basket(&mut self) -> Option<bool> {
+        let p = self.current_path.clone()?;
+        if self.basket.remove(&p) {
+            Some(false)
+        } else {
+            self.basket.insert(p);
+            Some(true)
+        }
+    }
+
+    pub fn current_in_basket(&self) -> bool {
+        self.current_path.as_ref().is_some_and(|p| self.basket.contains(p))
+    }
+
+    /// Basket files in folder order (then the others).
+    pub fn basket_sorted(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self.basket.iter().cloned().collect();
+        let pos = |p: &PathBuf| self.files.iter().position(|f| f == p).unwrap_or(usize::MAX);
+        v.sort_by_key(pos);
+        v
+    }
+
+    pub fn last_index(&self) -> usize {
+        self.files.len().saturating_sub(1)
+    }
+
+    /// New image displayed: back to Fit mode, centred.
+    pub fn on_image_shown(&mut self, width: u32, height: u32) {
+        self.image_size = Some((width, height));
+        self.zoom = ZoomMode::Fit;
+        self.center = (width as f32 * 0.5, height as f32 * 0.5);
+    }
+
+    pub fn fit_scale(&self) -> f32 {
+        let Some((w, h)) = self.image_size else { return 1.0 };
+        let (sw, sh) = (self.screen.0 as f32, self.screen.1 as f32);
+        (sw / w as f32).min(sh / h as f32)
+    }
+
+    pub fn scale(&self) -> f32 {
+        match self.zoom {
+            ZoomMode::Fit => self.fit_scale(),
+            ZoomMode::Manual(s) => s,
+        }
+    }
+
+    /// Zoom centred on the screen (`factor` > 1 = in).
+    pub fn zoom_by(&mut self, factor: f32) {
+        let s = (self.scale() * factor).clamp(MIN_SCALE, MAX_SCALE);
+        self.zoom = ZoomMode::Manual(s);
+        self.clamp_center();
+    }
+
+    /// 100 %: 1 image pixel = 1 screen pixel.
+    pub fn zoom_actual(&mut self) {
+        self.zoom = ZoomMode::Manual(1.0);
+        self.clamp_center();
+    }
+
+    pub fn zoom_fit(&mut self) {
+        self.zoom = ZoomMode::Fit;
+        if let Some((w, h)) = self.image_size {
+            self.center = (w as f32 * 0.5, h as f32 * 0.5);
+        }
+    }
+
+    /// Mouse moved by (dx, dy) screen pixels during a drag.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        if self.zoom == ZoomMode::Fit {
+            return;
+        }
+        let s = self.scale();
+        self.center.0 -= dx / s;
+        self.center.1 -= dy / s;
+        self.clamp_center();
+    }
+
+    /// Keeps the image from leaving the screen; centres it on an axis where it is smaller than the screen.
+    fn clamp_center(&mut self) {
+        let Some((w, h)) = self.image_size else { return };
+        let s = self.scale();
+        let clamp_axis = |c: f32, img: f32, screen: f32| {
+            let half_view = screen * 0.5 / s;
+            if img * s <= screen { img * 0.5 } else { c.clamp(half_view, img - half_view) }
+        };
+        self.center.0 = clamp_axis(self.center.0, w as f32, self.screen.0 as f32);
+        self.center.1 = clamp_axis(self.center.1, h as f32, self.screen.1 as f32);
+    }
+
+    pub fn set_screen(&mut self, width: u32, height: u32) {
+        self.screen = (width.max(1), height.max(1));
+        self.clamp_center();
+    }
+
+    pub fn view_transform(&self) -> Option<ViewTransform> {
+        self.image_size?;
+        let s = self.scale();
+        let ox = self.screen.0 as f32 * 0.5 - self.center.0 * s;
+        let oy = self.screen.1 as f32 * 0.5 - self.center.1 * s;
+        // Offset rounded to the pixel: sharp rendering at 100 % and above.
+        Some(ViewTransform { scale: s, offset: [ox.round(), oy.round()] })
+    }
+}
+
+/// Persistent Basket file: `basket.txt` next to the executable (one path per line).
+pub fn basket_file() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("basket.txt"))
+}
+
+pub fn parse_basket(text: &str) -> HashSet<PathBuf> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+}
+
+pub fn load_basket() -> HashSet<PathBuf> {
+    basket_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_basket(&t)).unwrap_or_default()
+}
+
+/// Writes the Basket (call off the UI thread). Atomic write: temporary file
+/// then rename, so the basket is never lost.
+pub fn save_basket(paths: &[PathBuf]) -> std::io::Result<()> {
+    let file = basket_file().ok_or_else(|| std::io::Error::other("dossier de l'exécutable introuvable"))?;
+    let mut text = String::new();
+    for p in paths {
+        text.push_str(&p.to_string_lossy());
+        text.push('\n');
+    }
+    let tmp = file.with_extension("txt.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(tmp, file)
+}
+
+/// Free destination for `name` in `dir`: `name.ext`, else `name (2).ext`, `name (3).ext`…
+pub fn free_destination(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|c| !c.exists()).expect("suite infinie")
+}
+
+/// Copies the files into `dest` (called on a separate thread).
+/// `progress(done, total)` is called after each file. An existing file is never
+/// overwritten: the copy gets a " (2)" suffix.
+pub fn copy_files(files: &[PathBuf], dest: &Path, mut progress: impl FnMut(usize, usize)) -> (usize, Vec<String>) {
+    let mut copied = 0;
+    let mut errors = Vec::new();
+    for (i, src) in files.iter().enumerate() {
+        let result = match src.file_name() {
+            Some(name) => std::fs::copy(src, free_destination(dest, name)).map(|_| ()),
+            None => Err(std::io::Error::other("nom de fichier invalide")),
+        };
+        match result {
+            Ok(()) => copied += 1,
+            Err(e) => errors.push(format!("{} : {e}", src.display())),
+        }
+        progress(i + 1, files.len());
+    }
+    (copied, errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut a = App::new(None);
+        a.set_screen(1000, 500);
+        a.on_image_shown(4000, 1000);
+        a
+    }
+
+    #[test]
+    fn fit_keeps_ratio_and_centers() {
+        let a = app();
+        assert_eq!(a.scale(), 0.25);
+        let v = a.view_transform().unwrap();
+        assert_eq!(v.offset, [0.0, 125.0]);
+    }
+
+    #[test]
+    fn pan_is_clamped_to_image() {
+        let mut a = app();
+        a.zoom_actual();
+        a.pan(100_000.0, 100_000.0);
+        assert_eq!(a.center, (500.0, 250.0));
+        a.pan(-100_000.0, 0.0);
+        assert_eq!(a.center.0, 3500.0);
+    }
+
+    #[test]
+    fn basket_toggle_and_copy_without_overwrite() {
+        let dir = std::env::temp_dir().join(format!("yannsee-test-{}", std::process::id()));
+        let (src_dir, dst_dir) = (dir.join("src"), dir.join("dst"));
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let a = src_dir.join("a.jpg");
+        std::fs::write(&a, b"A").unwrap();
+        std::fs::write(dst_dir.join("a.jpg"), b"deja la").unwrap();
+
+        let mut app = App::new(Some(a.clone()));
+        assert_eq!(app.toggle_basket(), Some(true));
+        assert!(app.current_in_basket());
+        let (copied, errors) = copy_files(&app.basket_sorted(), &dst_dir, |_, _| {});
+        assert_eq!((copied, errors.len()), (1, 0));
+        assert_eq!(std::fs::read(dst_dir.join("a.jpg")).unwrap(), b"deja la");
+        assert_eq!(std::fs::read(dst_dir.join("a (2).jpg")).unwrap(), b"A");
+        assert_eq!(app.toggle_basket(), Some(false));
+        assert!(app.basket.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn basket_file_parsing() {
+        let set = parse_basket("C:\\a\\1.jpg\r\n\r\n  D:\\b c\\2.RAF  \n");
+        assert_eq!(set.len(), 2);
+        assert!(set.contains(&PathBuf::from(r"D:\b c\2.RAF")));
+    }
+
+    #[test]
+    fn navigation_is_bounded() {
+        let mut a = App::new(None);
+        a.files = vec!["a".into(), "b".into()];
+        a.index = Some(0);
+        assert!(a.step(-1).is_none());
+        assert_eq!(a.step(1), Some(PathBuf::from("b")));
+        assert!(a.step(1).is_none());
+    }
+}

@@ -1,0 +1,180 @@
+# CLAUDE.md — Architecture & Spécifications Techniques de YannSee
+
+> État au 2026-11-25 : phases 1 et 2 terminées et utilisées au quotidien (Windows 11).
+> Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
+
+## 1. Vision & Philosophie du Projet
+Visionneuse d'images ultra-légère et instantanée sous Windows, inspirée de l'ergonomie d'ACDSee (versions DOS / Win95),
+dotée d'un moteur de rendu colorimétrique moderne (HDR/EXR, RAW récents, profils ICC, LUTs).
+* **Priorité absolue :** zéro latence d'affichage, empreinte RAM bornée, démarrage le plus court possible.
+* **Approche :** 100 % Rust pur. **Interdiction stricte** des dépendances qui compilent du C/C++ (pas de `cmake`,
+  `vcpkg`, `opencv`, `opencolorio-sys`, `libraw-sys`, crate `cc`…). Tout compile avec un simple `cargo build --release`.
+  Vérifier après tout ajout de dépendance :
+  `cargo tree -e build,normal --target x86_64-pc-windows-msvc | grep -Ei "\b(cc|cmake|bindgen|pkg-config|vcpkg) v"` (doit être vide).
+
+---
+
+## 2. Ergonomie & Contrôles Utilisateur (UX)
+Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
+* **Lancement :** double-clic sur une image dans l'Explorateur (chemin en argument CLI) → ouverture en **plein écran
+  sans bordure**. La fenêtre est créée invisible et n'apparaît qu'après une première image noire (jamais de flash blanc).
+* **Instance unique :** relancer YannSee transmet le fichier à la fenêtre déjà ouverte (mutex nommé + tube nommé),
+  qui passe au premier plan.
+* **Navigation :** `Molette` / `→` `←` / `PageDown` `PageUp` : image suivante / précédente du dossier (tri naturel
+  `natord`, insensible à la casse) ; `Début` / `Fin` : première / dernière image.
+* **Quitter :** `Échap`, `Double-clic gauche` ou `Clic du milieu`. `Échap` ferme d'abord le menu ou les réglages s'ils
+  sont ouverts. À la fermeture, la dernière image vue est **sélectionnée dans l'Explorateur** (`SHOpenFolderAndSelectItems`)
+  si elle diffère de l'image ouverte au départ (désactivable dans les réglages).
+* **Zoom & Pan :**
+  * Par défaut : **Fit to Screen** (ratio conservé, fond noir `#000000`).
+  * `+` / `-` (ou pavé numérique) : zoom avant / arrière centré (facteur 1,25).
+  * `/` du pavé numérique ou `1` : zoom 100 % (1 pixel image = 1 pixel écran).
+  * `*` du pavé numérique ou `0` : retour au mode Fit.
+  * `Clic gauche + glisser` (zoomé) : pan, borné aux bords de l'image.
+* **Orientation :** RAF et JPEG verticaux redressés d'après l'orientation EXIF (RAF : EXIF du JPEG intégré).
+  * `Alt + ←` / `Alt + →` (**JPEG uniquement**) : rotation anti-horaire / horaire **sans perte** — seule la balise
+    d'orientation EXIF du fichier est réécrite (2 octets en place ; EXIF complété si absent).
+* **Basket (panier) :** `Ctrl + B` ajoute / retire l'image courante. Badge doré « Basket · N » en haut à droite quand
+  l'image y est. **Persistant** entre les sessions (`basket.txt` à côté de l'exe).
+* **Clic droit :** menu contextuel (egui) : *Add/Remove image to Basket*, *Copy Basket to Folder…* (sélecteur natif
+  `rfd`, copie en arrière-plan, jamais d'écrasement : suffixe « (2) »), *Clear Basket*, *Select Color LUT (.vlut)…*,
+  *Disable LUT*, *Settings (Max RAM Cache)…* (budget RAM, sélection dans l'Explorateur, association des fichiers).
+* **Images monocanal** (EXR displacement / hauteur / masque, EXR `Y`, PNG / TIFF / TGA / JPEG en niveaux de gris) :
+  affichées en **noir et blanc**.
+* **Mode spectre** : `S` (ou menu clic droit *Spectrum mode*), **toutes les images** — fausses couleurs (palette Turbo,
+  bleu → rouge) de la valeur (canal unique) ou de la **moyenne R, V, B** ; reste actif d'une image à l'autre.
+  Plage étalée : min / max réels pour une image monocanal ou linéaire (EXR, HDR, RAW : calculés sur la version écran),
+  [0, 1] pour une image 8 bits (moyenne des valeurs encodées sRGB).
+* **Mode négatif** : `I` (ou menu clic droit *Negative mode*), toutes les images, reste actif d'une image à
+  l'autre ; combinable avec le mode spectre : négatif d'abord, puis spectre.
+* **HUD :** `Tab` : fichier et position, taille et zoom, espace couleur, LUT, occupation du cache, Basket.
+* **Messages :** erreurs (décodage, LUT, copie) et confirmations affichées quelques secondes en bas de l'écran.
+
+---
+
+## 3. Stack Technique (`Cargo.toml`)
+* **Fenêtrage :** `winit` 0.30. **Rendu :** `wgpu` 30 (DX12 d'abord, Vulkan en secours) + `bytemuck`.
+* **Décodage :** `zune-jpeg` (JPEG SIMD), `image` (PNG, WebP, TIFF, BMP, GIF, TGA), `exr` (f16), `image` (Radiance `.hdr`, en f16 linéaire), `rawler` (RAW, dont
+  Fuji X-Trans), `qcms` (profils ICC → sRGB).
+* **Interface :** `egui` + `egui-wgpu` + `egui-winit` 0.37, **initialisés au premier usage** (aucun coût au démarrage).
+* **Dialogues natifs :** `rfd` (sur un thread à part : le rendu ne se fige jamais).
+* **Tri naturel :** `natord`. **API Windows :** `windows-sys` (priorités de threads, instance unique, registre,
+  Explorateur ; déclarations Rust officielles, sans code C, déjà tirées par winit/wgpu).
+* **Build :** `build.rs` génère en Rust pur la ressource icône (`assets/icon.png` → `.res` multi-tailles, liée par
+  `link.exe`) ; dépendance de build : `image` (png).
+* Pas de crate `toml` : `config.toml` est lu par un petit parseur (`src/config.rs`).
+
+---
+
+## 4. Architecture Multi-Thread & Cache (`src/cache/`)
+1. **Thread principal (UI / rendu)** : priorité **haute**. Jamais d'I/O d'image, de décodage ni d'upload GPU.
+   Il gère winit, egui, les uniforms et le rendu (VSync). Seuls `config.toml` (quelques octets, avant la fenêtre) et
+   `basket.txt` (lecture au démarrage) sont lus sur ce thread ; les écritures passent par des threads à part.
+2. **Cache hiérarchique à deux niveaux** (décision utilisateur) :
+   * **Versions écran** (moitié du budget, 1 Go par défaut) : chaque image réduite à la taille de l'écran (moyenne de
+     surface en lumière linéaire, `resize.rs`). Affichées tant qu'on reste en Fit : petites, nombreuses (~50-100),
+     upload GPU de quelques ms.
+   * **Pleine définition** (autre moitié, 1 Go) : image décodée complète, dans l'espace couleur cible. Utilisée au zoom
+     au-delà de Fit ; la version écran reste affichée (agrandie) jusqu'à son arrivée.
+   * Budget total = `max_ram_mb` de `config.toml` (défaut 2048). Il porte sur le **cache stocké** : le dépassement
+     temporaire pendant un dématriçage / une réduction est accepté (pic mesuré ~3,8 Go avec 3 RAF 40 Mpx en cours).
+   * Éviction par niveau : les images les plus éloignées de l'index courant d'abord ; la courante n'est jamais libérée.
+3. **Préchargement** : 2 ou 3 workers en priorité **basse**.
+   * Image courante absente → elle est décodée **seule** (toute la machine pour elle).
+   * Puis ordre `N, N+1, N+2, N-1, N+3, N+4, N-2…` (jusqu'à ±60), limité au nombre d'images qui tiennent dans chaque
+     budget (taille moyenne observée) : rien n'est décodé pour être libéré aussitôt.
+   * **Lectures de fichiers sérialisées** (verrou `io`) ; la tâche est choisie *une fois le verrou obtenu*, donc
+     toujours la plus prioritaire du moment (un zoom passe devant les préchargements). Décodages en parallèle.
+   * Pas de relecture d'un fichier juste pour remplir le niveau pleine définition (le réseau sert à la navigation) :
+     la pleine déf est gardée au passage pour les rangs proches, sinon relue à la demande au zoom.
+   * Annulation : la priorité est recalculée à chaque prise de tâche (les demandes obsolètes ne démarrent pas) ;
+     un résultat devenu inutile est jeté à l'arrivée ; un décodage en cours d'un fichier tourné est marqué périmé.
+   * **Le cache démarre avant le GPU** : la première image se lit et se décode pendant l'initialisation de wgpu.
+4. **GPU** : textures prêtes en mémoire vidéo pour les versions écran des 8 rangs les plus proches (navigation
+   instantanée : 0-4 ms mesurés) ; pleine déf sur le GPU seulement pour l'image courante zoomée. Uploads faits **par les
+   workers** (wgpu `Device`/`Queue` sont `Send + Sync`), **par bandes de 8 Mo** soumises une à une.
+5. **RAW** : toujours **dématricés** (décision utilisateur : pas de JPEG embarqué comme version écran, pour garder le même
+   rendu en Fit et au zoom). Sortie linéaire Rec.709 (étapes rawler sans gamma sRGB) en `Rgba16Float`.
+   `full_image()` (JPEG pleine résolution embarqué) est utilisé seulement si le format en fournit un.
+6. Images plus grandes que la texture max du GPU (16384) : réduites d'un facteur entier au décodage.
+
+---
+
+## 5. Pipeline Colorimétrique GPU (`src/renderer/`)
+Tout dans le fragment shader (`shader.wgsl`) : changement de LUT instantané.
+* **Textures source :** SDR (JPEG, PNG, TGA…) converties en sRGB par `qcms` → `Rgba8UnormSrgb` ; EXR, Radiance `.hdr` et RAW
+  dématricés → `Rgba16Float` linéaire. La texture peut être la version écran : elle est étirée sur la taille logique de l'image.
+* **Surface :** format `*Srgb` (encodage gamma matériel) ; sortie encodée par le shader sinon.
+* **Échantillonnage :** en réduction, moyenne de jusqu'à 4×4 échantillons bilinéaires par pixel écran (pas de mipmaps) ;
+  au plus proche en agrandissement (pixels nets à 100 % et au-delà). Décalage arrondi au pixel.
+* **EXR sans R, G, B** (un seul canal, `Y`, ou deux canaux) : repli qui lit tous les canaux — canal unique ou
+  luminance → gris ; deux canaux couleur → le manquant à 0. La plage (min, max) des images monocanal est calculée au
+  décodage (`DecodedImage::mono`) ; pour les images 8/16 bits en gris elle vaut [0, 1].
+* **Mode négatif** (sans spectre) : inversion de l'image encodée écran (négatif classique d'un fichier 8 bits ;
+  images linéaires inversées après LUT / écrêtage). Avec le spectre : la valeur est inversée dans sa plage
+  (`t = 1 - t`) avant la palette. `Params` fait 80 octets (3 mots de bourrage).
+* **Mode spectre** : prioritaire sur la LUT ; `turbo()` dans le shader, sortie display-referred ; plage
+  (`decoder::spectrum_range`) calculée une fois par image au décodage et gardée dans le cache (`Tier::range`).
+* **LUT `.vlut`** (`VLUT_SPEC.md`) : appliquée **seulement aux images linéaires** (EXR, HDR, RAW) — shaper 1D puis LUT 3D
+  trilinéaire ; sortie display-referred re-linéarisée pour la surface sRGB. Sans LUT : écrêtage `[0, 1]`.
+  Chargement : `--lut fichier.vlut`, `default.vlut` à côté de l'exe, ou menu clic droit.
+
+---
+
+## 6. Structure du Projet
+```text
+src/
+├── main.rs              # Point d'entrée, CLI, boucle winit, entrées, actions de l'interface
+├── app.rs               # État : fichiers, index, zoom/pan, Basket (persistance, copie)
+├── config.rs            # config.toml (budget RAM, sélection dans l'Explorateur)
+├── platform.rs          # Win32 : priorités de threads, instance unique, association des fichiers, Explorateur
+├── ui.rs                # Surimpression egui : HUD, badge, menu clic droit, réglages, messages
+├── cache/
+│   ├── mod.rs           # Cache à deux niveaux, workers, priorités, scan du dossier, journal de diagnostic
+│   ├── decoder.rs       # Décodage multi-format (zune-jpeg, image, exr, rawler, qcms)
+│   ├── orient.rs        # Orientation EXIF (RAF, JPEG) + rotation JPEG sans perte
+│   └── resize.rs        # Réduction à la taille de l'écran (moyenne de surface, linéaire)
+├── color/
+│   ├── mod.rs           # Profils ICC (qcms)
+│   └── vlut.rs          # Parser binaire .vlut
+└── renderer/
+    ├── mod.rs           # wgpu : surface, textures, uploads par bandes, LUT, rendu + egui
+    └── shader.wgsl      # Pan/zoom, réduction 4×4, LUT 1D + 3D
+build.rs                 # Icône de l'exe (ressource Windows générée en Rust pur)
+assets/icon.png          # Icône (fenêtre, barre des tâches, exe, fichiers associés)
+tools/bake_vlut.py       # Génération des .vlut depuis une config OCIO (Python, hors build)
+docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
+```
+**Fichiers à côté de l'exe** (données de l'utilisateur, à ne jamais supprimer sans vérifier) : `config.toml`,
+`basket.txt`, `default.vlut` (facultatif).
+
+---
+
+## 7. Build, Tests, Diagnostic
+* `cargo build --release` → `target\release\yannsee.exe` (~1 min à froid). Les dépendances sont optimisées même en debug.
+* `cargo test` : tests unitaires (parser .vlut, zoom/pan, Basket, cache et priorités, réduction, orientation et
+  rotation sans perte, TGA, Radiance HDR, EXR monocanal, config, validation du shader par naga).
+* `cargo clippy --all-targets` doit rester sans avertissement ; `cargo fmt` (lignes de 120, `rustfmt.toml`).
+* Tests de diagnostic (`--ignored`) : `YANNSEE_PROBE=<dossier> cargo test --release probe -- --ignored --nocapture`
+  (temps de décodage), `orient_probe` (orientation des fichiers d'un dossier), `rotate_real_jpeg`
+  (`YANNSEE_ROTATE_FILE=<copie d'un JPEG>`).
+* **Journal** : `YANNSEE_TRACE=<fichier>` → horodatage du démarrage, de l'init GPU, de chaque lecture / décodage /
+  réduction / upload, des navigations, des rendus lents et des mouvements souris reçus en retard pendant un pan.
+* `yannsee.exe --register` / `--unregister` : association des 35 extensions (HKCU, sans droits admin) ; l'utilisateur
+  confirme ensuite une fois via « Ouvrir avec » (Windows interdit l'auto-désignation).
+
+## 8. Règles de travail
+* L'utilisateur utilise `target\release\yannsee.exe` entre les sessions de travail : ne pas fermer son instance
+  (« Access is denied » au build = l'appli est ouverte), ne pas toucher à `basket.txt` / `config.toml`.
+  Tester avec une **copie de l'exe** dans un dossier temporaire et des **copies** d'images.
+* Pas d'envoi de touches / clics simulés quand l'utilisateur travaille sur le PC.
+* Après un changement notable : mettre à jour ce fichier, `README.md`, et `C:\proj\INDEX.md`.
+
+## 9. Limites connues / pistes
+* Démarrage : la fenêtre apparaît après ~0,5 s (initialisation DX12 de la RTX 3080 portable), loin de l'objectif
+  initial de 50 ms ; piste : peindre la fenêtre en noir par GDI avant l'init GPU.
+* Première image RAF sur le réseau : ~1,9 s (lecture 0,9 s à 100 Mo/s + dématriçage 0,8 s).
+* Saccades possibles (20-60 ms) dans la demi-seconde après un passage à 100 % sur un RAF (upload de 318 Mo).
+* RAW affichés en linéaire sans courbe de tonalité (plus ternes qu'un JPEG d'appareil) : une `.vlut` corrige.
+* Sortie SDR seulement (pas de sortie HDR / scRGB de l'écran).
+* Le parcours du dossier ne suit pas les fichiers ajoutés/supprimés pendant la visualisation.

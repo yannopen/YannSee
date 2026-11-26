@@ -1,0 +1,68 @@
+# YannSee
+
+Visionneuse d'images plein écran pour Windows, instantanée, à l'ergonomie d'ACDSee (DOS / Win95), en Rust pur.
+JPEG, PNG, WebP, TIFF, BMP, GIF, TGA, OpenEXR, Radiance HDR et RAW (dont Fujifilm X-Trans), avec profils ICC et LUT couleur `.vlut`.
+
+## Installation
+
+```powershell
+cargo build --release
+```
+
+L'exécutable est `target\release\yannsee.exe` (autonome, aucune DLL à fournir). Pour ouvrir les images par
+double-clic :
+
+```powershell
+.\target\release\yannsee.exe --register
+```
+
+puis, une fois par type de fichier : clic droit sur une image → **Ouvrir avec** → **YannSee** → **Toujours**
+(ou Paramètres > Applications > Applications par défaut > YannSee). `--unregister` annule l'association.
+Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacement.
+
+## Utilisation
+
+`yannsee.exe <image> [--lut <fichier.vlut>]` — l'image s'ouvre en plein écran ; tout le dossier se parcourt
+(tri naturel : `img2` avant `img10`). Une seule fenêtre : rouvrir une image la transmet à la fenêtre existante.
+
+| Action | Raccourci |
+|---|---|
+| Image suivante / précédente | Molette, `→` / `←`, `PageDown` / `PageUp` |
+| Première / dernière image | `Début` / `Fin` |
+| Zoom avant / arrière | `+` / `-` |
+| Zoom 100 % | `/` du pavé numérique, ou `1` |
+| Ajuster à l'écran | `*` du pavé numérique, ou `0` |
+| Déplacer l'image (zoomée) | Clic gauche + glisser |
+| Rotation sans perte (JPEG) | `Alt + ←` (anti-horaire) / `Alt + →` (horaire) |
+| Ajouter / retirer du Basket | `Ctrl + B` |
+| Mode spectre (fausses couleurs) | `S` |
+| Mode négatif | `I` |
+| Informations (HUD) | `Tab` |
+| Menu (Basket, LUT, réglages) | Clic droit |
+| Quitter | `Échap`, double-clic gauche ou clic du milieu |
+
+* **Photos verticales** (RAF, JPEG) : redressées automatiquement d'après leurs métadonnées.
+* **Images monocanal** (displacement, cartes de hauteur, masques — EXR ou PNG/TIFF en gris) : affichées en noir et
+  blanc.
+* **Mode spectre** (`S`, toutes les images) : fausses couleurs de la valeur, ou de la moyenne R, V, B pour une
+  image couleur (bleu = la plus basse, rouge = la plus haute).
+* **Mode négatif** (`I`, toutes les images) : combinable avec le mode spectre ; le négatif est appliqué d'abord
+  (le spectre est alors inversé : rouge = la valeur la plus basse).
+* **Rotation sans perte** : seule la balise d'orientation EXIF du fichier est modifiée ; l'image n'est pas recompressée.
+* **Basket** : panier de sélection conservé d'une session à l'autre ; *Copy Basket to Folder…* copie les fichiers
+  sans jamais écraser (suffixe « (2) »).
+* **À la fermeture**, la dernière image vue est sélectionnée dans l'Explorateur (désactivable dans les réglages).
+
+## Fichiers à côté de l'exécutable
+
+| Fichier | Rôle |
+|---|---|
+| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`) |
+| `basket.txt` | Contenu du Basket (un chemin par ligne) |
+| `default.vlut` | LUT chargée au démarrage (facultatif) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |
+
+## Pour aller plus loin
+
+* `CLAUDE.md` : architecture, cache, pipeline couleur, tests, diagnostic (`YANNSEE_TRACE`), limites connues.
+* `VLUT_SPEC.md` : format binaire des LUT et script de génération OpenColorIO.
+* `docs/PORTAGE_MAC.md` : brief pour un portage macOS Apple Silicon.

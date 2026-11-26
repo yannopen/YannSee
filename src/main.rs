@@ -1,0 +1,953 @@
+//! YannSee — instant image viewer (pure Rust, wgpu).
+//!
+//! Usage: `yannsee <image> [--lut <file.vlut>]`
+//! A `default.vlut` next to the executable is loaded automatically.
+//! `yannsee --register` / `--unregister`: (un)associates image file types with YannSee.
+//! Single instance: launching YannSee again hands the file to the open window.
+
+// No console when launched from Explorer (release build).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod cache;
+mod color;
+mod config;
+mod platform;
+mod renderer;
+mod ui;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
+
+use app::App;
+use cache::{ImageCache, LoaderEvent, Status};
+use config::Config;
+use renderer::{GpuImage, Renderer};
+use ui::{CopyState, Overlay, UiAction, UiState};
+
+/// Double-click delay and tolerance (Windows defaults).
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_DIST: f64 = 4.0;
+/// Pixel scrolling (touchpads) equivalent to one wheel notch.
+const PIXELS_PER_NOTCH: f64 = 60.0;
+
+struct Args {
+    image: Option<PathBuf>,
+    lut: Option<PathBuf>,
+    register: Option<bool>,
+}
+
+fn parse_args() -> Args {
+    let mut args = Args { image: None, lut: None, register: None };
+    let mut it = std::env::args_os().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--lut" {
+            args.lut = it.next().map(PathBuf::from);
+        } else if a == "--register" {
+            args.register = Some(true);
+        } else if a == "--unregister" {
+            args.register = Some(false);
+        } else if args.image.is_none() {
+            args.image = Some(PathBuf::from(a));
+        }
+    }
+    args
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+fn default_lut_path() -> Option<PathBuf> {
+    Some(exe_dir()?.join("default.vlut"))
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Window icon, embedded in the executable (no disk read).
+fn window_icon() -> Option<Icon> {
+    let img = image::load_from_memory_with_format(include_bytes!("../assets/icon.png"), image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    // Make the icon square (transparent background) to avoid distortion.
+    let (w, h) = img.dimensions();
+    let side = w.max(h);
+    let mut square = image::RgbaImage::new(side, side);
+    image::imageops::overlay(&mut square, &img, ((side - w) / 2) as i64, ((side - h) / 2) as i64);
+    Icon::from_rgba(square.into_raw(), side, side).ok()
+}
+
+/// What is known about the image on screen (for the HUD).
+struct ShownMeta {
+    source: &'static str,
+    linear: bool,
+    is_full: bool,
+    /// Single-channel image: (min, max) range of its values.
+    mono: Option<(f32, f32)>,
+    /// Range spread by the spectrum mode.
+    range: (f32, f32),
+}
+
+struct Viewer {
+    args: Args,
+    config: Config,
+    proxy: EventLoopProxy<LoaderEvent>,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    cache: Option<ImageCache>,
+    /// Image currently on screen (path + texture).
+    displayed: Option<(PathBuf, Arc<GpuImage>)>,
+    shown_meta: Option<ShownMeta>,
+    app: App,
+    overlay: Option<Overlay>,
+    /// Was the overlay drawn on the last frame? If not, egui keeps a stale state
+    /// ("mouse over the settings window") and must no longer capture anything.
+    overlay_drawn: bool,
+    /// Spectrum mode requested (S key): false colours (mean of R, G, B).
+    spectrum: bool,
+    /// Negative mode requested (I key), applied before the spectrum mode.
+    negative: bool,
+    ui: UiState,
+    modifiers: ModifiersState,
+    cursor: PhysicalPosition<f64>,
+    dragging: bool,
+    last_click: Option<(Instant, PhysicalPosition<f64>)>,
+    scroll_accum: f64,
+    /// File opened at launch (or handed over by another launch): if it is still the last
+    /// image viewed on exit, Explorer already shows it selected.
+    opened_path: Option<PathBuf>,
+    /// Queue of JPEG rotations to write (dedicated thread, created on first use): one write
+    /// at a time, in keypress order.
+    rotator: Option<std::sync::mpsc::Sender<(PathBuf, bool)>>,
+    /// Diagnostics: time of the last frame drawn / of the last move during a drag.
+    last_drag_frame: Option<Instant>,
+    last_drag_move: Option<Instant>,
+}
+
+impl Viewer {
+    fn new(args: Args, config: Config, proxy: EventLoopProxy<LoaderEvent>) -> Self {
+        let opened = args.image.clone();
+        let mut app = App::new(args.image.clone());
+        app.basket = app::load_basket();
+        Self {
+            args,
+            config,
+            proxy,
+            window: None,
+            renderer: None,
+            cache: None,
+            displayed: None,
+            shown_meta: None,
+            app,
+            overlay: None,
+            overlay_drawn: false,
+            spectrum: false,
+            negative: false,
+            ui: UiState::default(),
+            modifiers: ModifiersState::empty(),
+            cursor: PhysicalPosition::new(0.0, 0.0),
+            dragging: false,
+            last_click: None,
+            scroll_accum: 0.0,
+            last_drag_frame: None,
+            last_drag_move: None,
+            rotator: None,
+            opened_path: opened,
+        }
+    }
+
+    fn redraw(&self) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn toast(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        cache::trace(format_args!("message : {msg}"));
+        self.ui.toast(msg);
+        self.redraw();
+    }
+
+    /// Creates the egui overlay when first needed.
+    fn ensure_overlay(&mut self) {
+        if self.overlay.is_none()
+            && let (Some(w), Some(r)) = (&self.window, &self.renderer)
+        {
+            self.overlay = Some(Overlay::new(w, r.max_texture_dim() as usize));
+        }
+    }
+
+    fn show(&mut self, path: PathBuf) {
+        if let Some(w) = &self.window {
+            w.set_title(&format!("{} — YannSee", file_name(&path)));
+        }
+        let (Some(cache), Some(index)) = (&self.cache, self.app.index) else { return };
+        cache::trace(format_args!("navigation -> {}", path.display()));
+        let status = cache.set_current(index);
+        self.apply_status(status);
+        self.redraw(); // Basket badge / HUD of the new image
+    }
+
+    /// Shows the current image if it is ready. If not yet, the previous image stays
+    /// on screen until it arrives (no black flash).
+    fn apply_status(&mut self, status: Status) {
+        let Some(current) = self.app.current_path.clone() else { return };
+        match status {
+            Status::Ready(shown) => {
+                let gpu = shown.gpu;
+                if let Some((p, g)) = &self.displayed
+                    && *p == current
+                    && Arc::ptr_eq(g, &gpu)
+                {
+                    return; // already on screen
+                }
+                // Same image, same dimensions (screen version ↔ full resolution): keep the zoom.
+                // Dimensions changed (rotation): back to Fit mode.
+                let same_image = self.displayed.as_ref().is_some_and(|(p, _)| *p == current)
+                    && self.app.image_size == Some(shown.full_size);
+                let (w, h) = shown.full_size;
+                if let Some(r) = &mut self.renderer {
+                    r.set_image(gpu.clone(), shown.full_size);
+                }
+                // Another version of the same image (screen ↔ full resolution): keep zoom and position.
+                if !same_image {
+                    self.app.on_image_shown(w, h);
+                }
+                cache::trace(format_args!(
+                    "affichée {} ({}x{}{})",
+                    current.display(),
+                    gpu.width,
+                    gpu.height,
+                    if shown.is_full { ", pleine déf" } else { ", version écran" }
+                ));
+                self.shown_meta = Some(ShownMeta {
+                    source: shown.source,
+                    linear: shown.linear,
+                    is_full: shown.is_full,
+                    mono: shown.mono,
+                    range: shown.range,
+                });
+                self.sync_spectrum();
+                self.displayed = Some((current, gpu));
+                self.redraw();
+            }
+            Status::Failed(error) => {
+                // Black screen rather than the previous image, so as not to mislead.
+                if let Some(r) = &mut self.renderer {
+                    r.clear_image();
+                }
+                self.displayed = None;
+                self.shown_meta = None;
+                self.sync_spectrum();
+                self.app.image_size = None;
+                self.toast(format!("{} : {error}", file_name(&current)));
+            }
+            Status::Pending => {}
+        }
+    }
+
+    fn navigate(&mut self, delta: isize) {
+        if let Some(p) = self.app.step(delta) {
+            self.show(p);
+        }
+    }
+
+    fn go_to(&mut self, index: usize) {
+        if let Some(p) = self.app.go_to(index) {
+            self.show(p);
+        }
+    }
+
+    fn on_key(&mut self, event_loop: &ActiveEventLoop, ev: &KeyEvent) {
+        if ev.state != ElementState::Pressed {
+            return;
+        }
+        // Physical keys (numpad and shortcuts, independent of the keyboard layout).
+        if let PhysicalKey::Code(code) = ev.physical_key {
+            match code {
+                KeyCode::NumpadAdd => return self.zoom(|a| a.zoom_by(app::ZOOM_STEP)),
+                KeyCode::NumpadSubtract => return self.zoom(|a| a.zoom_by(1.0 / app::ZOOM_STEP)),
+                KeyCode::NumpadDivide => return self.zoom(App::zoom_actual),
+                KeyCode::NumpadMultiply => return self.zoom(App::zoom_fit),
+                KeyCode::KeyB if self.modifiers.control_key() => return self.toggle_basket(),
+                KeyCode::ArrowLeft if self.modifiers.alt_key() => return self.rotate_jpeg(false),
+                KeyCode::ArrowRight if self.modifiers.alt_key() => return self.rotate_jpeg(true),
+                _ => {}
+            }
+        }
+        match &ev.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                // Escape first closes the menu / settings, otherwise quits.
+                if self.ui.close_popups() {
+                    self.redraw();
+                } else {
+                    event_loop.exit();
+                }
+            }
+            Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => self.navigate(1),
+            Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => self.navigate(-1),
+            Key::Named(NamedKey::Home) => self.go_to(0),
+            Key::Named(NamedKey::End) => self.go_to(self.app.last_index()),
+            Key::Named(NamedKey::Tab) => self.toggle_hud(),
+            Key::Character(c) => match c.as_str() {
+                "+" | "=" => self.zoom(|a| a.zoom_by(app::ZOOM_STEP)),
+                "-" => self.zoom(|a| a.zoom_by(1.0 / app::ZOOM_STEP)),
+                "/" | "1" => self.zoom(App::zoom_actual),
+                "*" | "0" => self.zoom(App::zoom_fit),
+                "i" | "I" => self.toggle_negative(),
+                "s" | "S" => self.toggle_spectrum(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Alt+← / Alt+→: lossless counter-clockwise / clockwise rotation (JPEG only),
+    /// by rewriting the file's EXIF orientation.
+    fn rotate_jpeg(&mut self, cw: bool) {
+        let Some(path) = self.app.current_path.clone() else { return };
+        if !cache::decoder::is_jpeg(&path) {
+            self.toast("Rotation sans perte : JPEG uniquement");
+            return;
+        }
+        let tx = self.rotator.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+            let proxy = self.proxy.clone();
+            std::thread::Builder::new()
+                .name("yannsee-rotation".into())
+                .spawn(move || {
+                    for (path, cw) in rx {
+                        let event = match cache::orient::rotate_jpeg_file(&path, cw) {
+                            Ok(_) => LoaderEvent::Rotated { path, cw },
+                            Err(e) => LoaderEvent::Notice(format!("Rotation impossible ({}) : {e}", file_name(&path))),
+                        };
+                        let _ = proxy.send_event(event);
+                    }
+                })
+                .expect("thread de rotation");
+            tx
+        });
+        let _ = tx.send((path, cw));
+    }
+
+    /// S key / menu: spectrum mode (false colours of the mean of R, G, B, or of the single
+    /// channel). The choice stays active from one image to the next.
+    fn toggle_spectrum(&mut self) {
+        self.spectrum = !self.spectrum;
+        self.sync_spectrum();
+        let range = self.shown_meta.as_ref().map(|m| m.range);
+        self.toast(if self.spectrum {
+            match range {
+                Some((lo, hi)) => format!("Mode spectre : {lo:.4} (bleu) → {hi:.4} (rouge)"),
+                None => "Mode spectre activé".to_string(),
+            }
+        } else {
+            "Mode spectre désactivé".to_string()
+        });
+    }
+
+    /// I key / menu: negative mode, combinable with the spectrum mode (negative first).
+    /// The choice stays active from one image to the next.
+    fn toggle_negative(&mut self) {
+        self.negative = !self.negative;
+        self.sync_spectrum();
+        self.toast(if self.negative { "Mode négatif activé" } else { "Mode négatif désactivé" });
+    }
+
+    /// Passes the spectrum and negative modes of the displayed image to the renderer.
+    fn sync_spectrum(&mut self) {
+        let range = if self.spectrum { self.shown_meta.as_ref().map(|m| m.range) } else { None };
+        if let Some(r) = &mut self.renderer {
+            r.set_spectrum(range);
+            r.set_negative(self.negative);
+        }
+        self.redraw();
+    }
+
+    fn toggle_hud(&mut self) {
+        self.ui.hud = !self.ui.hud;
+        self.redraw();
+    }
+
+    fn toggle_basket(&mut self) {
+        if let Some(added) = self.app.toggle_basket() {
+            cache::trace(format_args!("basket {} ({})", if added { "+" } else { "-" }, self.app.basket.len()));
+            if !added {
+                self.toast(format!("Retirée du Basket ({} restantes)", self.app.basket.len()));
+            }
+            self.persist_basket();
+            self.redraw();
+        }
+    }
+
+    /// Saves the Basket (separate thread): it survives closing the application.
+    fn persist_basket(&self) {
+        let paths = self.app.basket_sorted();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = app::save_basket(&paths) {
+                let _ = proxy.send_event(LoaderEvent::Notice(format!("Basket non enregistré : {e}")));
+            }
+        });
+    }
+
+    /// Opens another file (handed over by a second launch of YannSee).
+    fn open_file(&mut self, path: PathBuf) {
+        self.ui.close_popups();
+        self.opened_path = Some(path.clone());
+        self.app.files = vec![path.clone()];
+        self.app.index = Some(0);
+        self.app.current_path = Some(path.clone());
+        if let Some(cache) = &self.cache {
+            cache.set_files(vec![path.clone()], 0);
+            cache.scan_dir_of(&path);
+        }
+        self.show(path);
+    }
+
+    fn zoom(&mut self, f: impl FnOnce(&mut App)) {
+        f(&mut self.app);
+        // Beyond Fit mode the screen version is no longer enough: request the full resolution
+        // (the screen version stays displayed, enlarged, until it arrives).
+        let need_full = self.app.scale() > self.app.fit_scale() * 1.001;
+        if let Some(cache) = &self.cache {
+            let status = cache.set_need_full(need_full);
+            self.apply_status(status);
+        }
+        self.redraw();
+    }
+
+    fn open_menu(&mut self) {
+        if self.ui.settings.is_some() {
+            return;
+        }
+        self.ensure_overlay();
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let pos = egui::pos2((self.cursor.x / scale) as f32, (self.cursor.y / scale) as f32);
+        self.ui.menu_at = Some(pos);
+        self.redraw();
+    }
+
+    fn on_ui_action(&mut self, action: UiAction) {
+        match action.clone() {
+            UiAction::CopyBasket => self.copy_basket(),
+            UiAction::ToggleImageBasket => self.toggle_basket(),
+            UiAction::ToggleSpectrum => self.toggle_spectrum(),
+            UiAction::ToggleNegative => self.toggle_negative(),
+            UiAction::ClearBasket => {
+                let n = self.app.basket.len();
+                self.app.basket.clear();
+                self.persist_basket();
+                self.toast(format!("Basket vidé ({n} images)"));
+            }
+            UiAction::RegisterFileTypes | UiAction::UnregisterFileTypes => {
+                let register = action == UiAction::RegisterFileTypes;
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let exts = cache::decoder::supported_extensions();
+                    let msg = match (register, register_types(register, &exts)) {
+                        (true, Ok(())) => format!(
+                            "{} types d'images associés à YannSee — confirmez-le une fois via « Ouvrir avec »",
+                            exts.len()
+                        ),
+                        (false, Ok(())) => "Association des types d'images retirée".to_string(),
+                        (_, Err(e)) => format!("Association impossible : {e}"),
+                    };
+                    let _ = proxy.send_event(LoaderEvent::Notice(msg));
+                });
+            }
+            UiAction::SelectLut => {
+                let window = self.window.clone();
+                let proxy = self.proxy.clone();
+                // Native dialog on a separate thread: rendering never freezes.
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title("Select Color LUT (.vlut)")
+                        .add_filter("LUT YannSee", &["vlut"]);
+                    if let Some(dir) = exe_dir() {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(w) = &window {
+                        dialog = dialog.set_parent(&**w);
+                    }
+                    if let Some(path) = dialog.pick_file() {
+                        let _ = proxy.send_event(LoaderEvent::LutPicked(path));
+                    }
+                });
+            }
+            UiAction::DisableLut => {
+                if let Some(r) = &mut self.renderer {
+                    r.clear_lut();
+                }
+                self.toast("LUT désactivée");
+            }
+            UiAction::OpenSettings => self.ui.settings = Some(self.config),
+            UiAction::SaveSettings(new_config) => {
+                self.config = new_config;
+                let (fit, full) = self.config.budgets();
+                if let Some(cache) = &self.cache {
+                    cache.set_budget(fit, full);
+                }
+                let config = self.config;
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let msg = match config.save() {
+                        Ok(()) => "Réglages enregistrés dans config.toml".to_string(),
+                        Err(e) => format!("config.toml non enregistré : {e}"),
+                    };
+                    let _ = proxy.send_event(LoaderEvent::Notice(msg));
+                });
+            }
+        }
+        self.redraw();
+    }
+
+    /// Folder picker then copy, on a separate thread (the UI stays smooth).
+    fn copy_basket(&mut self) {
+        let files = self.app.basket_sorted();
+        if files.is_empty() || self.ui.copy.is_some() {
+            return;
+        }
+        self.ui.copy = Some(CopyState::Choosing);
+        let window = self.window.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("Copy Basket to Folder");
+            if let Some(w) = &window {
+                dialog = dialog.set_parent(&**w);
+            }
+            let Some(dest) = dialog.pick_folder() else {
+                let _ = proxy.send_event(LoaderEvent::CopyDone { dest: PathBuf::new(), copied: 0, errors: Vec::new() });
+                return;
+            };
+            let (copied, errors) = app::copy_files(&files, &dest, |done, total| {
+                let _ = proxy.send_event(LoaderEvent::CopyProgress { done, total });
+            });
+            let _ = proxy.send_event(LoaderEvent::CopyDone { dest, copied, errors });
+        });
+    }
+
+    fn on_loader_event(&mut self, event: LoaderEvent) {
+        match event {
+            LoaderEvent::DirScanned { files, current } => {
+                cache::trace(format_args!("dossier listé : {} images", files.len()));
+                if let Some(cache) = &self.cache {
+                    cache.set_files(files.clone(), current.unwrap_or(0));
+                }
+                self.app.files = files;
+                self.app.index = current;
+                self.redraw();
+            }
+            LoaderEvent::CurrentChanged => {
+                if let Some(cache) = &self.cache {
+                    let status = cache.current_status();
+                    self.apply_status(status);
+                }
+            }
+            LoaderEvent::LutReady(lut) => {
+                let result = self.renderer.as_mut().map(|r| r.set_lut(&lut));
+                match result {
+                    Some(Ok(())) => {
+                        let applies = self.shown_meta.as_ref().is_none_or(|m| m.linear);
+                        self.toast(if applies {
+                            format!("LUT active : {}", lut.name)
+                        } else {
+                            format!("LUT chargée : {} (s'applique aux images linéaires : EXR, RAW)", lut.name)
+                        });
+                    }
+                    Some(Err(e)) => self.toast(format!("LUT {} refusée : {e}", lut.name)),
+                    None => {}
+                }
+            }
+            LoaderEvent::LutFailed { path, error } => self.toast(format!("LUT {} : {error}", file_name(&path))),
+            LoaderEvent::LutPicked(path) => {
+                if let Some(cache) = &self.cache {
+                    cache.load_lut(&path, false);
+                }
+            }
+            LoaderEvent::CopyProgress { done, total } => {
+                self.ui.copy = Some(CopyState::Running { done, total });
+                self.redraw();
+            }
+            LoaderEvent::CopyDone { dest, copied, errors } => {
+                self.ui.copy = None;
+                if dest.as_os_str().is_empty() {
+                    self.toast("Copie annulée");
+                } else if errors.is_empty() {
+                    self.toast(format!("{copied} image(s) copiée(s) dans {}", dest.display()));
+                } else {
+                    for e in &errors {
+                        cache::trace(format_args!("copie : {e}"));
+                    }
+                    self.toast(format!("{copied} copiée(s), {} échec(s) — ex. {}", errors.len(), errors[0]));
+                }
+            }
+            LoaderEvent::Notice(msg) => self.toast(msg),
+            LoaderEvent::Rotated { path, cw } => {
+                cache::trace(format_args!(
+                    "rotation enregistrée : {} ({})",
+                    path.display(),
+                    if cw { "horaire" } else { "anti-horaire" }
+                ));
+                if let Some(cache) = &self.cache {
+                    cache.rotate(&path, cw);
+                }
+            }
+            LoaderEvent::OpenFile(path) => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
+                }
+                if let Some(path) = path {
+                    cache::trace(format_args!("fichier transmis : {}", path.display()));
+                    self.open_file(path);
+                }
+            }
+        }
+    }
+
+    fn hud_info(&self) -> ui::Info {
+        let (cache_fit, cache_full) = self.cache.as_ref().map_or(((0, 0), (0, 0)), |c| c.usage());
+        ui::Info {
+            name: self.app.current_path.as_deref().map(file_name).unwrap_or_default(),
+            index: self.app.index.map(|i| (i, self.app.files.len())),
+            full_size: self.app.image_size,
+            source: self.shown_meta.as_ref().map_or("—", |m| m.source),
+            linear: self.shown_meta.as_ref().is_some_and(|m| m.linear),
+            showing_full: self.shown_meta.as_ref().is_some_and(|m| m.is_full),
+            lut: self.renderer.as_ref().and_then(|r| r.lut_info()).map(|l| l.name.clone()),
+            zoom_pct: self.app.scale() * 100.0,
+            cache_fit,
+            cache_full,
+            max_ram_mb: self.config.max_ram_mb,
+            basket_count: self.app.basket.len(),
+            in_basket: self.app.current_in_basket(),
+            mono: self.shown_meta.as_ref().and_then(|m| m.mono),
+            range: self.shown_meta.as_ref().map(|m| m.range),
+            spectrum: self.spectrum,
+            negative: self.negative,
+        }
+    }
+
+    fn render(&mut self) {
+        // Diagnostics (YANNSEE_TRACE): frames more than 25 ms apart during a pan.
+        if self.dragging {
+            let now = Instant::now();
+            if let Some(prev) = self.last_drag_frame.replace(now) {
+                let gap = now - prev;
+                if gap > Duration::from_millis(25) && gap < Duration::from_secs(1) {
+                    cache::trace(format_args!("pan : image lente ({gap:?})"));
+                }
+            }
+        } else {
+            self.last_drag_frame = None;
+        }
+        let view = self.app.view_transform();
+        let mut actions = Vec::new();
+        let mut repaint = false;
+        let overlay_frame = if self.ui.needs_overlay(self.app.current_in_basket()) {
+            self.ensure_overlay();
+            let info = self.hud_info();
+            match (&mut self.overlay, &self.window) {
+                (Some(overlay), Some(window)) => {
+                    let ui_state = &mut self.ui;
+                    let (frame, again) = overlay.run(window, |ctx| actions = ui::draw(ctx, ui_state, &info));
+                    repaint = again;
+                    Some(frame)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.overlay_drawn = overlay_frame.is_some();
+        if let Some(r) = &mut self.renderer {
+            r.render(view, overlay_frame);
+        }
+        for a in actions {
+            self.on_ui_action(a);
+        }
+        if repaint {
+            self.redraw();
+        }
+    }
+}
+
+impl ApplicationHandler<LoaderEvent> for Viewer {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        // Window created invisible: it only appears after a first black frame
+        // (otherwise Windows shows a white rectangle while the GPU initialises).
+        let mut attrs = Window::default_attributes()
+            .with_title("YannSee")
+            .with_visible(false)
+            .with_fullscreen(Some(Fullscreen::Borderless(None)))
+            .with_window_icon(window_icon());
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_taskbar_icon(window_icon());
+        }
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                eprintln!("création de la fenêtre impossible : {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let size = window.inner_size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+        self.app.set_screen(w, h);
+
+        // The cache starts before the GPU: the opened image is read and decoded during
+        // wgpu initialisation (~0.5 s), even before the folder listing.
+        let (fit_max_bytes, full_max_bytes) = self.config.budgets();
+        let cache = ImageCache::new(
+            self.proxy.clone(),
+            cache::CacheConfig { fit_max_bytes, full_max_bytes, screen: (w, h) },
+            self.args.image.clone(),
+        );
+        if let Some(path) = self.args.image.clone() {
+            cache.scan_dir_of(&path);
+            window.set_title(&format!("{} — YannSee", file_name(&path)));
+        } else {
+            self.ui.toast("Usage : yannsee <image> [--lut <fichier.vlut>]");
+        }
+        if let Some(lut) = &self.args.lut {
+            cache.load_lut(lut, false);
+        } else if let Some(lut) = default_lut_path() {
+            cache.load_lut(&lut, true);
+        }
+
+        cache::trace(format_args!("fenêtre créée, init GPU…"));
+        let mut renderer = match Renderer::new(window.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("initialisation GPU impossible : {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+        cache::trace(format_args!("GPU prêt"));
+        cache.set_gpu(renderer.uploader(), renderer.max_texture_dim());
+        let (w, h) = renderer.surface_size();
+        self.app.set_screen(w, h);
+
+        // First black frame, only then show the window.
+        renderer.render(None, None);
+        window.set_visible(true);
+        cache::trace(format_args!("fenêtre visible"));
+
+        self.cache = Some(cache);
+        self.renderer = Some(renderer);
+        self.window = Some(window);
+    }
+
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        // End of a short message: redraw to clear it.
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            self.redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let flow = match &self.ui.toast {
+            Some((_, start)) if self.ui.toast_active() => ControlFlow::WaitUntil(*start + ui::TOAST_DURATION),
+            Some(_) => {
+                self.ui.toast = None;
+                self.redraw();
+                ControlFlow::Wait
+            }
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(flow);
+    }
+
+    /// Closing (Escape, middle click, double click): select the last image viewed
+    /// in Explorer, if it differs from the one that was opened.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        let Some(last) = self.app.current_path.clone() else { return };
+        if !self.config.select_in_explorer || self.opened_path.as_ref() == Some(&last) {
+            return;
+        }
+        // Hide the viewer first: Explorer comes to the foreground immediately.
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
+        let ok = platform::select_in_explorer(&last);
+        cache::trace(format_args!(
+            "sélection dans l'Explorateur : {} ({})",
+            last.display(),
+            if ok { "ok" } else { "échec" }
+        ));
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: LoaderEvent) {
+        self.on_loader_event(event);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // The overlay sees events first (click in the menu, typing…).
+        // The keyboard is left to egui only when it expects text input (otherwise Tab, used by
+        // egui for navigation, would never reach the HUD).
+        let mut consumed = false;
+        if let (Some(overlay), Some(window)) = (&mut self.overlay, &self.window) {
+            let (c, repaint) = overlay.on_window_event(window, &event);
+            consumed = self.overlay_drawn
+                && match event {
+                    WindowEvent::KeyboardInput { .. } => overlay.wants_keyboard(),
+                    WindowEvent::MouseInput { .. } => c || overlay.wants_pointer(),
+                    _ => c,
+                };
+            if repaint {
+                window.request_redraw();
+            }
+        }
+
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(r) = &mut self.renderer {
+                    r.resize(size.width, size.height);
+                }
+                self.app.set_screen(size.width, size.height);
+                self.redraw();
+            }
+            WindowEvent::RedrawRequested => self.render(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if !consumed => self.on_key(event_loop, &event),
+            WindowEvent::MouseWheel { delta, .. } if !consumed && self.ui.menu_at.is_none() => {
+                // Wheel down = next image.
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => {
+                        self.scroll_accum += p.y / PIXELS_PER_NOTCH;
+                        let whole = self.scroll_accum.trunc();
+                        self.scroll_accum -= whole;
+                        whole
+                    }
+                };
+                if notches != 0.0 {
+                    self.navigate(if notches > 0.0 { -1 } else { 1 });
+                }
+            }
+            // Middle click: quit.
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Middle, .. } if !consumed => {
+                event_loop.exit();
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } if !consumed => {
+                self.open_menu();
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
+                ElementState::Pressed if !consumed => {
+                    // A click outside the menu closes it, without counting towards a double click.
+                    if self.ui.close_popups() {
+                        self.last_click = None;
+                        self.redraw();
+                        return;
+                    }
+                    let now = Instant::now();
+                    if let Some((t, pos)) = self.last_click {
+                        let dist = ((pos.x - self.cursor.x).powi(2) + (pos.y - self.cursor.y).powi(2)).sqrt();
+                        if now.duration_since(t) <= DOUBLE_CLICK_TIME && dist <= DOUBLE_CLICK_DIST {
+                            event_loop.exit();
+                            return;
+                        }
+                    }
+                    self.last_click = Some((now, self.cursor));
+                    self.dragging = true;
+                }
+                ElementState::Pressed => {}
+                ElementState::Released => self.dragging = false,
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.dragging {
+                    let now = Instant::now();
+                    if let Some(prev) = self.last_drag_move.replace(now) {
+                        let gap = now - prev;
+                        if gap > Duration::from_millis(25) && gap < Duration::from_secs(1) {
+                            cache::trace(format_args!("pan : mouvement souris reçu en retard ({gap:?})"));
+                        }
+                    }
+                    let (dx, dy) = (position.x - self.cursor.x, position.y - self.cursor.y);
+                    self.app.pan(dx as f32, dy as f32);
+                    self.redraw();
+                    // A drag is not the first click of a double click.
+                    if let Some((_, start)) = self.last_click
+                        && ((start.x - position.x).abs() > DOUBLE_CLICK_DIST
+                            || (start.y - position.y).abs() > DOUBLE_CLICK_DIST)
+                    {
+                        self.last_click = None;
+                    }
+                }
+                self.cursor = position;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn register_types(register: bool, exts: &[&str]) -> std::io::Result<()> {
+    if register { platform::register_file_types(exts) } else { platform::unregister_file_types(exts) }
+}
+
+fn main() {
+    cache::trace(format_args!("démarrage"));
+    let args = parse_args();
+
+    // `--register` / `--unregister`: file association, without opening a window.
+    if let Some(register) = args.register {
+        let exts = cache::decoder::supported_extensions();
+        match register_types(register, &exts) {
+            Ok(()) => println!("{} : {} extensions", if register { "Associé" } else { "Dissocié" }, exts.len()),
+            Err(e) => {
+                eprintln!("Échec : {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // Single instance: if YannSee is already running, hand it the file and stop.
+    let Some(_instance) = platform::acquire_single_instance() else {
+        platform::send_to_running_instance(args.image.as_deref());
+        return;
+    };
+    // The UI thread runs ahead of decoding (smooth pan during preloading).
+    platform::raise_current_thread();
+
+    // config.toml: a few bytes read before the window is created.
+    let config = Config::load();
+    let event_loop = match EventLoop::<LoaderEvent>::with_user_event().build() {
+        Ok(el) => el,
+        Err(e) => {
+            eprintln!("boucle d'événements impossible : {e}");
+            std::process::exit(1);
+        }
+    };
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = event_loop.create_proxy();
+    let open_proxy = proxy.clone();
+    platform::serve_open_requests(move |path| {
+        let _ = open_proxy.send_event(LoaderEvent::OpenFile(path));
+    });
+    let mut viewer = Viewer::new(args, config, proxy);
+    if let Err(e) = event_loop.run_app(&mut viewer) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,284 @@
+//! Windows integration (Win32 API via `windows-sys`):
+//! thread priorities, single instance, file type association.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
+use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_TYPE_BYTE};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+    RegSetValueExW,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST,
+};
+use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+// --- Thread priorities -------------------------------------------------------------------
+
+/// High-priority UI thread: rendering and panning stay smooth even when every core
+/// is demosaicing (including the decoders' internal threads).
+pub fn raise_current_thread() {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+}
+
+/// Preloading threads: they give way to the UI thread.
+pub fn lower_current_thread() {
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+}
+
+// --- Single instance -----------------------------------------------------------------------
+
+const MUTEX_NAME: &str = "Local\\YannSee.SingleInstance";
+const PIPE_NAME: &str = r"\\.\pipe\YannSee.Open";
+
+/// Single-instance lock: while it lives, other launches hand their file to this
+/// instance instead of opening a second window.
+pub struct InstanceLock(HANDLE);
+
+// The mutex handle is only a system identifier, usable from any thread.
+unsafe impl Send for InstanceLock {}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// `Some(lock)` if we are the first instance, `None` if another one is already running.
+pub fn acquire_single_instance() -> Option<InstanceLock> {
+    let name = wide(MUTEX_NAME);
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if handle.is_null() {
+        return Some(InstanceLock(handle)); // unlikely failure: do not block the launch
+    }
+    if already {
+        unsafe { CloseHandle(handle) };
+        None
+    } else {
+        Some(InstanceLock(handle))
+    }
+}
+
+/// Hands `path` to the already open instance (which comes to the foreground).
+/// Retries briefly if that instance is still starting.
+pub fn send_to_running_instance(path: Option<&Path>) -> bool {
+    // Allow the other process to take the foreground (we have it: the user just
+    // launched this process).
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let message = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    for _ in 0..50 {
+        if let Ok(mut pipe) = std::fs::OpenOptions::new().write(true).open(PIPE_NAME) {
+            return pipe.write_all(message.as_bytes()).is_ok();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    false
+}
+
+/// Listens for other launches (dedicated thread): `on_open` receives the handed-over path
+/// (`None` if the other launch had no file: just bring the window to the foreground).
+pub fn serve_open_requests(on_open: impl Fn(Option<PathBuf>) + Send + 'static) {
+    std::thread::Builder::new()
+        .name("yannsee-instance".into())
+        .spawn(move || {
+            let name = wide(PIPE_NAME);
+            loop {
+                let pipe = unsafe {
+                    CreateNamedPipeW(
+                        name.as_ptr(),
+                        PIPE_ACCESS_INBOUND,
+                        PIPE_TYPE_BYTE,
+                        1,
+                        0,
+                        64 * 1024,
+                        0,
+                        std::ptr::null(),
+                    )
+                };
+                if pipe == INVALID_HANDLE_VALUE {
+                    return;
+                }
+                let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0
+                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                if connected {
+                    let mut data = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let mut read = 0u32;
+                        let ok = unsafe {
+                            ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, &mut read, std::ptr::null_mut())
+                        };
+                        if ok == 0 || read == 0 {
+                            break;
+                        }
+                        data.extend_from_slice(&buf[..read as usize]);
+                    }
+                    let text = String::from_utf8_lossy(&data).trim().to_string();
+                    on_open((!text.is_empty()).then(|| PathBuf::from(text)));
+                }
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
+            }
+        })
+        .expect("thread d'instance unique");
+}
+
+// --- File type association ------------------------------------------------------------
+
+const PROG_ID: &str = "YannSee.Image";
+const APP_KEY: &str = r"Software\YannSee";
+
+struct Key(HKEY);
+
+impl Key {
+    fn create(path: &str) -> std::io::Result<Self> {
+        let mut key: HKEY = std::ptr::null_mut();
+        let p = wide(path);
+        let err = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                p.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut key,
+                std::ptr::null_mut(),
+            )
+        };
+        if err != 0 {
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
+        Ok(Self(key))
+    }
+
+    /// String value (empty `name` = the key's default value).
+    fn set(&self, name: &str, value: &str) -> std::io::Result<()> {
+        let n = wide(name);
+        let v = wide(value);
+        let err =
+            unsafe { RegSetValueExW(self.0, n.as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32) };
+        if err != 0 {
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+fn set_value(path: &str, name: &str, value: &str) -> std::io::Result<()> {
+    Key::create(path)?.set(name, value)
+}
+
+/// Registers YannSee with Windows for the given extensions (current user, HKCU,
+/// no admin rights): file icon, "Open with", and an entry in
+/// Settings > Apps > Default apps.
+///
+/// Windows 10/11 does not let a program make itself the default app: the user confirms
+/// once via "Open with" or Settings; the files then get the YannSee icon.
+pub fn register_file_types(extensions: &[&str]) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_string_lossy();
+    let icon = format!("\"{exe}\",0");
+    let command = format!("\"{exe}\" \"%1\"");
+
+    let classes = r"Software\Classes";
+    set_value(&format!(r"{classes}\{PROG_ID}"), "", "Image (YannSee)")?;
+    set_value(&format!(r"{classes}\{PROG_ID}\DefaultIcon"), "", &icon)?;
+    set_value(&format!(r"{classes}\{PROG_ID}\shell\open\command"), "", &command)?;
+
+    let app = format!(r"{classes}\Applications\yannsee.exe");
+    set_value(&app, "FriendlyAppName", "YannSee")?;
+    set_value(&format!(r"{app}\DefaultIcon"), "", &icon)?;
+    set_value(&format!(r"{app}\shell\open\command"), "", &command)?;
+
+    set_value(&format!(r"{APP_KEY}\Capabilities"), "ApplicationName", "YannSee")?;
+    set_value(
+        &format!(r"{APP_KEY}\Capabilities"),
+        "ApplicationDescription",
+        "Visionneuse d'images instantanée (JPEG, PNG, EXR, RAW)",
+    )?;
+    set_value(r"Software\RegisteredApplications", "YannSee", &format!(r"{APP_KEY}\Capabilities"))?;
+
+    for ext in extensions {
+        let ext = format!(".{}", ext.trim_start_matches('.'));
+        set_value(&format!(r"{classes}\{ext}\OpenWithProgids"), PROG_ID, "")?;
+        set_value(&format!(r"{app}\SupportedTypes"), &ext, "")?;
+        set_value(&format!(r"{APP_KEY}\Capabilities\FileAssociations"), &ext, PROG_ID)?;
+    }
+    notify_shell();
+    Ok(())
+}
+
+/// Removes everything [`register_file_types`] wrote.
+pub fn unregister_file_types(extensions: &[&str]) -> std::io::Result<()> {
+    let del = |path: &str| {
+        let p = wide(path);
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, p.as_ptr()) };
+    };
+    del(&format!(r"Software\Classes\{PROG_ID}"));
+    del(r"Software\Classes\Applications\yannsee.exe");
+    del(APP_KEY);
+    // Values added in keys shared with other applications.
+    for ext in extensions {
+        let ext = format!(".{}", ext.trim_start_matches('.'));
+        let key = wide(&format!(r"Software\Classes\{ext}\OpenWithProgids"));
+        let value = wide(PROG_ID);
+        unsafe {
+            windows_sys::Win32::System::Registry::RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr())
+        };
+    }
+    let key = wide(r"Software\RegisteredApplications");
+    let value = wide("YannSee");
+    unsafe {
+        windows_sys::Win32::System::Registry::RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr())
+    };
+    notify_shell();
+    Ok(())
+}
+
+/// Asks Explorer to reload the associations (icons).
+fn notify_shell() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+}
+
+// --- Selection in Explorer -------------------------------------------------------------
+
+/// Selects `path` in Windows Explorer (`SHOpenFolderAndSelectItems`): if a window
+/// already shows its folder, the file is selected there and scrolled into view;
+/// otherwise Windows opens a window on that folder.
+pub fn select_in_explorer(path: &Path) -> bool {
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+
+    // COM is normally already initialised by winit on this thread; no effect otherwise.
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let p = wide(&path.to_string_lossy());
+    let pidl = unsafe { ILCreateFromPathW(p.as_ptr()) };
+    if pidl.is_null() {
+        return false;
+    }
+    // With 0 items, the pidl directly designates the file to select in its folder.
+    let hr = unsafe { SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0) };
+    unsafe { ILFree(pidl) };
+    hr >= 0
+}

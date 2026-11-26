@@ -1,0 +1,5 @@
+/target
+# User data written next to the exe (never published)
+basket.txt
+config.toml
+*.vlut
