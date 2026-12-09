@@ -183,7 +183,7 @@ docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 * **Licence** : Apache-2.0 (`LICENSE`) ; `NOTICE` liste ce qui a d'autres termes (rawler LGPL-2.1, polices egui,
   données Unicode). À mettre à jour si une dépendance non permissive est ajoutée.
 * **Publier une version** : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, ~8 Mo) joint à une release GitHub
-  (tag `vX.Y.Z` ; v0.1.0 le 2026-11-27). L'exe n'est jamais committé dans le dépôt.
+  (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré). L'exe n'est jamais committé dans le dépôt.
 * Dépôt **public** : ne jamais committer de données personnelles (chemins du NAS, `basket.txt`, `config.toml`,
   images de l'utilisateur). Commits signés `yannopen <yannopen@users.noreply.github.com>` (config locale du dépôt).
 
