@@ -195,3 +195,6 @@ docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 * RAW affichés en linéaire sans courbe de tonalité (plus ternes qu'un JPEG d'appareil) : une `.vlut` corrige.
 * Sortie SDR seulement (pas de sortie HDR / scRGB de l'écran).
 * Le parcours du dossier ne suit pas les fichiers ajoutés/supprimés pendant la visualisation.
+
+## 10. Backlog (demandes à faire)
+* `Entrée` : bascule plein écran ↔ fenêtré (même action que le menu clic droit *Windowed mode*) — demandé le 2026-12-09.
