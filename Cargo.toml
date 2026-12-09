@@ -17,7 +17,7 @@ qcms = "0.3.0"
 rawler = "0.8.0"
 rfd = "0.18.0"
 wgpu = "30.0.2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_System_IO", "Win32_UI_Shell_Common", "Win32_System_Com"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_System_IO", "Win32_UI_Shell_Common", "Win32_System_Com"] }
 winit = "0.30"
 zune-jpeg = "0.5.15"
 

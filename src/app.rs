@@ -30,6 +30,8 @@ pub struct App {
     /// Image point (in image pixels) placed at the centre of the screen.
     pub center: (f32, f32),
     pub screen: (u32, u32),
+    /// Windowed mode: Fit never enlarges an image beyond 100 %.
+    pub no_upscale: bool,
     /// Selection basket (Ctrl+B), in memory only.
     pub basket: HashSet<PathBuf>,
 }
@@ -44,6 +46,7 @@ impl App {
             zoom: ZoomMode::Fit,
             center: (0.0, 0.0),
             screen: (1, 1),
+            no_upscale: false,
             basket: HashSet::new(),
         }
     }
@@ -106,7 +109,8 @@ impl App {
     pub fn fit_scale(&self) -> f32 {
         let Some((w, h)) = self.image_size else { return 1.0 };
         let (sw, sh) = (self.screen.0 as f32, self.screen.1 as f32);
-        (sw / w as f32).min(sh / h as f32)
+        let s = (sw / w as f32).min(sh / h as f32);
+        if self.no_upscale { s.min(1.0) } else { s }
     }
 
     pub fn scale(&self) -> f32 {

@@ -282,3 +282,22 @@ pub fn select_in_explorer(path: &Path) -> bool {
     unsafe { ILFree(pidl) };
     hr >= 0
 }
+
+// --- Monitor work area -----------------------------------------------------------------
+
+/// Work area (monitor minus taskbar) of the monitor showing `hwnd`, in physical pixels:
+/// (x, y, width, height).
+pub fn work_area(hwnd: isize) -> Option<(i32, i32, u32, u32)> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+
+    let monitor = unsafe { MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONEAREST) };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    let r = info.rcWork;
+    Some((r.left, r.top, (r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32))
+}

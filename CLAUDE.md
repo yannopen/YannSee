@@ -17,7 +17,15 @@ dotée d'un moteur de rendu colorimétrique moderne (HDR/EXR, RAW récents, prof
 ## 2. Ergonomie & Contrôles Utilisateur (UX)
 Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
 * **Lancement :** double-clic sur une image dans l'Explorateur (chemin en argument CLI) → ouverture en **plein écran
-  sans bordure**. La fenêtre est créée invisible et n'apparaît qu'après une première image noire (jamais de flash blanc).
+  sans bordure** (ou en fenêtre, voir *Mode fenêtré*). La fenêtre est créée invisible et n'apparaît qu'après une
+  première image noire (jamais de flash blanc).
+* **Mode fenêtré** (menu clic droit *Windowed mode*, 2026-12-09) : fenêtre Windows normale, redimensionnable ; le mode
+  choisi est gardé dans `config.toml` (`windowed`) et repris au lancement suivant. À l'ouverture (lancement, bascule
+  de mode, fichier transmis), la fenêtre prend la taille de l'image si elle tient dans la zone de travail de l'écran
+  (image à 100 %, centrée, zone client min. 320×240), sinon toute la zone de travail (image ajustée). En parcourant le
+  dossier, la fenêtre garde sa taille. En fenêtré, le mode Fit n'agrandit jamais au-delà de 100 % (`App::no_upscale`).
+  Au lancement en fenêtré, la fenêtre attend la première image (700 ms max) pour s'ouvrir directement à sa taille.
+  Les versions écran du cache restent à la taille du moniteur.
 * **Instance unique :** relancer YannSee transmet le fichier à la fenêtre déjà ouverte (mutex nommé + tube nommé),
   qui passe au premier plan.
 * **Navigation :** `Molette` / `→` `←` / `PageDown` `PageUp` : image suivante / précédente du dossier (tri naturel
@@ -143,6 +151,7 @@ src/
 build.rs                 # Icône de l'exe (ressource Windows générée en Rust pur)
 assets/icon.png          # Icône (fenêtre, barre des tâches, exe, fichiers associés)
 tools/bake_vlut.py       # Génération des .vlut depuis une config OCIO (Python, hors build)
+tools/probe_window.ps1   # Test : taille de la fenêtre d'une copie de l'exe (mode fenêtré)
 docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 ```
 **Fichiers à côté de l'exe** (données de l'utilisateur, à ne jamais supprimer sans vérifier) : `config.toml`,
@@ -152,6 +161,8 @@ docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 
 ## 7. Build, Tests, Diagnostic
 * `cargo build --release` → `target\release\yannsee.exe` (~1 min à froid). Les dépendances sont optimisées même en debug.
+* Taille de la fenêtre (fenêtré / plein écran) : `tools/probe_window.ps1 -Exe <copie de l'exe> -Image <image>` —
+  lance la copie, lit la taille de la fenêtre puis n'arrête que cette copie (jamais l'instance de l'utilisateur).
 * `cargo test` : tests unitaires (parser .vlut, zoom/pan, Basket, cache et priorités, réduction, orientation et
   rotation sans perte, TGA, Radiance HDR, EXR monocanal, config, validation du shader par naga).
 * `cargo clippy --all-targets` doit rester sans avertissement ; `cargo fmt` (lignes de 120, `rustfmt.toml`).

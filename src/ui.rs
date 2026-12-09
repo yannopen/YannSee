@@ -72,6 +72,7 @@ pub enum UiAction {
     ToggleImageBasket,
     ToggleSpectrum,
     ToggleNegative,
+    ToggleWindowed,
     CopyBasket,
     ClearBasket,
     SelectLut,
@@ -159,6 +160,8 @@ pub struct Info {
     pub spectrum: bool,
     /// Negative mode requested (I key).
     pub negative: bool,
+    /// Windowed mode (instead of full screen).
+    pub windowed: bool,
 }
 
 const PANEL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 170);
@@ -279,6 +282,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         let n = info.basket_count;
         let mut spectrum_clicked = false;
         let mut negative_clicked = false;
+        let mut windowed_clicked = false;
         let resp =
             egui::Area::new(Id::unique("context-menu")).fixed_pos(pos).order(Order::Foreground).show(ctx, |ui| {
                 Frame::menu(ui.style()).show(ui, |ui| {
@@ -297,6 +301,10 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                     let mut neg = info.negative;
                     if ui.checkbox(&mut neg, "Negative mode   (I)").changed() {
                         negative_clicked = true;
+                    }
+                    let mut windowed = info.windowed;
+                    if ui.checkbox(&mut windowed, "Windowed mode").changed() {
+                        windowed_clicked = true;
                     }
                     ui.separator();
                     pick(
@@ -320,6 +328,9 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         }
         if negative_clicked {
             actions.push(UiAction::ToggleNegative);
+        }
+        if windowed_clicked {
+            actions.push(UiAction::ToggleWindowed);
         }
         // Closing: picking an entry here; left click elsewhere or Escape (main.rs).
         let _ = resp;

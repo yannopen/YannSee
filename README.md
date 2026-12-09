@@ -27,7 +27,7 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 
 ## Utilisation
 
-`yannsee.exe <image> [--lut <fichier.vlut>]` — l'image s'ouvre en plein écran ; tout le dossier se parcourt
+`yannsee.exe <image> [--lut <fichier.vlut>]` — l'image s'ouvre en plein écran (ou en fenêtre, voir ci-dessous) ; tout le dossier se parcourt
 (tri naturel : `img2` avant `img10`). Une seule fenêtre : rouvrir une image la transmet à la fenêtre existante.
 
 | Action | Raccourci |
@@ -43,7 +43,7 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 | Mode spectre (fausses couleurs) | `S` |
 | Mode négatif | `I` |
 | Informations (HUD) | `Tab` |
-| Menu (Basket, LUT, réglages) | Clic droit |
+| Menu (Basket, modes, mode fenêtré, LUT, réglages) | Clic droit |
 | Quitter | `Échap`, double-clic gauche ou clic du milieu |
 
 * **Photos verticales** (RAF, JPEG) : redressées automatiquement d'après leurs métadonnées.
@@ -53,6 +53,9 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
   image couleur (bleu = la plus basse, rouge = la plus haute).
 * **Mode négatif** (`I`, toutes les images) : combinable avec le mode spectre ; le négatif est appliqué d'abord
   (le spectre est alors inversé : rouge = la valeur la plus basse).
+* **Mode fenêtré** (clic droit → *Windowed mode*) : fenêtre redimensionnable, gardée au lancement suivant. Une image
+  plus petite que l'écran s'ouvre à 100 % dans une fenêtre à sa taille ; une plus grande ouvre une fenêtre sur tout
+  l'écran, image ajustée. Réduire la fenêtre réduit l'image. Le même menu ramène au plein écran.
 * **Rotation sans perte** : seule la balise d'orientation EXIF du fichier est modifiée ; l'image n'est pas recompressée.
 * **Basket** : panier de sélection conservé d'une session à l'autre ; *Copy Basket to Folder…* copie les fichiers
   sans jamais écraser (suffixe « (2) »).
@@ -62,7 +65,7 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 
 | Fichier | Rôle |
 |---|---|
-| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`) |
+| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`) |
 | `basket.txt` | Contenu du Basket (un chemin par ligne) |
 | `default.vlut` | LUT chargée au démarrage (facultatif) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |
 

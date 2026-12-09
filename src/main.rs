@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalPosition;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
@@ -38,6 +38,12 @@ const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_DIST: f64 = 4.0;
 /// Pixel scrolling (touchpads) equivalent to one wheel notch.
 const PIXELS_PER_NOTCH: f64 = 60.0;
+/// Windowed mode: size of the window before the first image is known.
+const DEFAULT_WINDOW: (u32, u32) = (1280, 800);
+/// Windowed mode: smallest client area when sized to a tiny image (the image sits centred in it).
+const MIN_WINDOW: (u32, u32) = (320, 240);
+/// Windowed mode at launch: the window waits this long for the first image (to open at its size).
+const SHOW_WAIT: Duration = Duration::from_millis(700);
 
 struct Args {
     image: Option<PathBuf>,
@@ -129,6 +135,12 @@ struct Viewer {
     /// Queue of JPEG rotations to write (dedicated thread, created on first use): one write
     /// at a time, in keypress order.
     rotator: Option<std::sync::mpsc::Sender<(PathBuf, bool)>>,
+    /// Windowed mode: size the window to the next new image shown (launch, mode switch,
+    /// file handed over). Browsing the folder keeps the window as it is.
+    fit_window_pending: bool,
+    /// Windowed mode at launch: the window stays hidden until the first image has sized it,
+    /// or until this deadline.
+    show_deadline: Option<Instant>,
     /// Diagnostics: time of the last frame drawn / of the last move during a drag.
     last_drag_frame: Option<Instant>,
     last_drag_move: Option<Instant>,
@@ -139,6 +151,7 @@ impl Viewer {
         let opened = args.image.clone();
         let mut app = App::new(args.image.clone());
         app.basket = app::load_basket();
+        app.no_upscale = config.windowed;
         Self {
             args,
             config,
@@ -162,6 +175,8 @@ impl Viewer {
             last_drag_frame: None,
             last_drag_move: None,
             rotator: None,
+            fit_window_pending: false,
+            show_deadline: None,
             opened_path: opened,
         }
     }
@@ -223,6 +238,10 @@ impl Viewer {
                 // Another version of the same image (screen ↔ full resolution): keep zoom and position.
                 if !same_image {
                     self.app.on_image_shown(w, h);
+                    if self.fit_window_pending {
+                        self.fit_window_pending = false;
+                        self.fit_window_to_image();
+                    }
                 }
                 cache::trace(format_args!(
                     "affichée {} ({}x{}{})",
@@ -241,6 +260,7 @@ impl Viewer {
                 self.sync_spectrum();
                 self.displayed = Some((current, gpu));
                 self.redraw();
+                self.reveal_window();
             }
             Status::Failed(error) => {
                 // Black screen rather than the previous image, so as not to mislead.
@@ -252,6 +272,7 @@ impl Viewer {
                 self.sync_spectrum();
                 self.app.image_size = None;
                 self.toast(format!("{} : {error}", file_name(&current)));
+                self.reveal_window();
             }
             Status::Pending => {}
         }
@@ -375,6 +396,95 @@ impl Viewer {
         self.redraw();
     }
 
+    /// Right-click menu: switches between borderless full screen and a resizable window.
+    /// The choice is saved in config.toml and used at the next launch.
+    fn toggle_windowed(&mut self) {
+        let windowed = !self.config.windowed;
+        self.config.windowed = windowed;
+        self.app.no_upscale = windowed;
+        if let Some(w) = &self.window {
+            if windowed {
+                w.set_fullscreen(None);
+                w.set_decorations(true);
+                w.set_resizable(true);
+            } else {
+                w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+        }
+        if windowed {
+            self.fit_window_to_image();
+        }
+        self.sync_window_size();
+        self.app.zoom_fit();
+        let config = self.config;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = config.save() {
+                let _ = proxy.send_event(LoaderEvent::Notice(format!("config.toml non enregistré : {e}")));
+            }
+        });
+        self.toast(if windowed { "Mode fenêtré" } else { "Plein écran" });
+    }
+
+    /// Windowed mode: sizes the window to the displayed image. An image that fits on screen is
+    /// shown at 100 % in a window of its size (centred); a larger one gets a window covering the
+    /// whole work area (image fitted). Does nothing in full screen.
+    fn fit_window_to_image(&mut self) {
+        let (Some(window), Some((iw, ih))) = (&self.window, self.app.image_size) else {
+            self.fit_window_pending = self.config.windowed;
+            return;
+        };
+        if window.fullscreen().is_some() {
+            return;
+        }
+        if window.is_maximized() {
+            window.set_maximized(false);
+        }
+        let area = hwnd(window).and_then(platform::work_area).or_else(|| {
+            window.current_monitor().map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        });
+        let Some((ax, ay, aw, ah)) = area else { return };
+        // Title bar and borders around the client area.
+        let (inner, outer) = (window.inner_size(), window.outer_size());
+        let deco = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+        let max_inner = (aw.saturating_sub(deco.0).max(1), ah.saturating_sub(deco.1).max(1));
+        let (w, h) = if iw <= max_inner.0 && ih <= max_inner.1 {
+            (iw.max(MIN_WINDOW.0), ih.max(MIN_WINDOW.1))
+        } else {
+            max_inner
+        };
+        let x = ax + (aw as i32 - (w + deco.0) as i32) / 2;
+        let y = ay + (ah as i32 - (h + deco.1) as i32) / 2;
+        let _ = window.request_inner_size(PhysicalSize::new(w, h));
+        window.set_outer_position(PhysicalPosition::new(x.max(ax), y.max(ay)));
+        cache::trace(format_args!("fenêtre ajustée à l'image {iw}x{ih} : {w}x{h}"));
+        self.sync_window_size();
+    }
+
+    /// Passes the current client size to the renderer and the zoom (also done on Resized,
+    /// which may come later than a programmatic resize).
+    fn sync_window_size(&mut self) {
+        let Some(window) = &self.window else { return };
+        let size = window.inner_size();
+        if let Some(r) = &mut self.renderer {
+            r.resize(size.width.max(1), size.height.max(1));
+        }
+        self.app.set_screen(size.width, size.height);
+        self.redraw();
+    }
+
+    /// Windowed mode at launch: shows the window once the first image has sized it.
+    fn reveal_window(&mut self) {
+        if self.show_deadline.take().is_none() {
+            return;
+        }
+        self.render();
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+        }
+        cache::trace(format_args!("fenêtre visible"));
+    }
+
     fn toggle_hud(&mut self) {
         self.ui.hud = !self.ui.hud;
         self.redraw();
@@ -445,6 +555,7 @@ impl Viewer {
             UiAction::ToggleImageBasket => self.toggle_basket(),
             UiAction::ToggleSpectrum => self.toggle_spectrum(),
             UiAction::ToggleNegative => self.toggle_negative(),
+            UiAction::ToggleWindowed => self.toggle_windowed(),
             UiAction::ClearBasket => {
                 let n = self.app.basket.len();
                 self.app.basket.clear();
@@ -493,7 +604,9 @@ impl Viewer {
                 self.toast("LUT désactivée");
             }
             UiAction::OpenSettings => self.ui.settings = Some(self.config),
-            UiAction::SaveSettings(new_config) => {
+            UiAction::SaveSettings(mut new_config) => {
+                // The settings dialog does not show the window mode: keep the current one.
+                new_config.windowed = self.config.windowed;
                 self.config = new_config;
                 let (fit, full) = self.config.budgets();
                 if let Some(cache) = &self.cache {
@@ -611,6 +724,7 @@ impl Viewer {
                 }
                 if let Some(path) = path {
                     cache::trace(format_args!("fichier transmis : {}", path.display()));
+                    self.fit_window_pending = self.config.windowed;
                     self.open_file(path);
                 }
             }
@@ -637,6 +751,7 @@ impl Viewer {
             range: self.shown_meta.as_ref().map(|m| m.range),
             spectrum: self.spectrum,
             negative: self.negative,
+            windowed: self.config.windowed,
         }
     }
 
@@ -691,11 +806,14 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
         }
         // Window created invisible: it only appears after a first black frame
         // (otherwise Windows shows a white rectangle while the GPU initialises).
-        let mut attrs = Window::default_attributes()
-            .with_title("YannSee")
-            .with_visible(false)
-            .with_fullscreen(Some(Fullscreen::Borderless(None)))
-            .with_window_icon(window_icon());
+        let windowed = self.config.windowed;
+        let mut attrs =
+            Window::default_attributes().with_title("YannSee").with_visible(false).with_window_icon(window_icon());
+        attrs = if windowed {
+            attrs.with_inner_size(PhysicalSize::new(DEFAULT_WINDOW.0, DEFAULT_WINDOW.1)).with_resizable(true)
+        } else {
+            attrs.with_fullscreen(Some(Fullscreen::Borderless(None)))
+        };
         #[cfg(windows)]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
@@ -712,13 +830,16 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         self.app.set_screen(w, h);
+        // Screen versions are sized to the monitor, whatever the window size (windowed mode).
+        let screen = window.current_monitor().map(|m| m.size()).unwrap_or(size);
+        let screen = (screen.width.max(w), screen.height.max(h));
 
         // The cache starts before the GPU: the opened image is read and decoded during
         // wgpu initialisation (~0.5 s), even before the folder listing.
         let (fit_max_bytes, full_max_bytes) = self.config.budgets();
         let cache = ImageCache::new(
             self.proxy.clone(),
-            cache::CacheConfig { fit_max_bytes, full_max_bytes, screen: (w, h) },
+            cache::CacheConfig { fit_max_bytes, full_max_bytes, screen },
             self.args.image.clone(),
         );
         if let Some(path) = self.args.image.clone() {
@@ -747,14 +868,22 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
         let (w, h) = renderer.surface_size();
         self.app.set_screen(w, h);
 
-        // First black frame, only then show the window.
+        // First black frame, only then show the window. Windowed mode: the window waits
+        // (briefly) for the first image, to open directly at its size.
         renderer.render(None, None);
-        window.set_visible(true);
-        cache::trace(format_args!("fenêtre visible"));
+        let wait_for_image = windowed && self.args.image.is_some();
+        if !wait_for_image {
+            window.set_visible(true);
+            cache::trace(format_args!("fenêtre visible"));
+        }
 
         self.cache = Some(cache);
         self.renderer = Some(renderer);
         self.window = Some(window);
+        if wait_for_image {
+            self.fit_window_pending = true;
+            self.show_deadline = Some(Instant::now() + SHOW_WAIT);
+        }
     }
 
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
@@ -765,6 +894,9 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.show_deadline.is_some_and(|d| Instant::now() >= d) {
+            self.reveal_window();
+        }
         let flow = match &self.ui.toast {
             Some((_, start)) if self.ui.toast_active() => ControlFlow::WaitUntil(*start + ui::TOAST_DURATION),
             Some(_) => {
@@ -773,6 +905,11 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
                 ControlFlow::Wait
             }
             None => ControlFlow::Wait,
+        };
+        let flow = match (flow, self.show_deadline) {
+            (ControlFlow::WaitUntil(t), Some(d)) => ControlFlow::WaitUntil(t.min(d)),
+            (_, Some(d)) => ControlFlow::WaitUntil(d),
+            (f, None) => f,
         };
         event_loop.set_control_flow(flow);
     }
@@ -949,5 +1086,14 @@ fn main() {
     if let Err(e) = event_loop.run_app(&mut viewer) {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// Win32 handle of the window (work area of its monitor).
+fn hwnd(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
     }
 }
