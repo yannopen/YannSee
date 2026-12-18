@@ -65,6 +65,10 @@ pub struct Config {
     pub fit: FitMode,
     /// AI upscaling of comic pages beyond 100 %.
     pub upscale: UpscaleModel,
+    /// Keep the zoom level when changing image (otherwise back to Fit).
+    pub keep_zoom: bool,
+    /// Remember the last page read in comic archives, and offer to resume there.
+    pub remember_page: bool,
 }
 
 impl Default for Config {
@@ -75,6 +79,8 @@ impl Default for Config {
             windowed: false,
             fit: FitMode::Page,
             upscale: UpscaleModel::Off,
+            keep_zoom: false,
+            remember_page: true,
         }
     }
 }
@@ -116,6 +122,16 @@ impl Config {
                         _ => FitMode::Page,
                     }
                 }
+                "keep_zoom" => {
+                    if let Ok(v) = value.parse::<bool>() {
+                        cfg.keep_zoom = v;
+                    }
+                }
+                "remember_page" => {
+                    if let Ok(v) = value.parse::<bool>() {
+                        cfg.remember_page = v;
+                    }
+                }
                 "upscale" => {
                     cfg.upscale = match value {
                         "general" => UpscaleModel::General,
@@ -142,12 +158,18 @@ impl Config {
              # Ajustement : \"page\" (image entière), \"width\" (largeur), \"height\" (hauteur).\n\
              fit = \"{}\"\n\
              # Agrandissement IA des BD au-delà de 100 % : \"off\", \"general\" ou \"anime\".\n\
-             upscale = \"{}\"\n",
+             upscale = \"{}\"\n\
+             # Garder le niveau de zoom d'une image à l'autre.\n\
+             keep_zoom = {}\n\
+             # BD : retenir la dernière page lue (history.txt, nom de l'album haché).\n\
+             remember_page = {}\n",
             self.max_ram_mb,
             self.select_in_explorer,
             self.windowed,
             self.fit.name(),
-            self.upscale.name()
+            self.upscale.name(),
+            self.keep_zoom,
+            self.remember_page
         )
     }
 
@@ -184,6 +206,8 @@ mod tests {
             windowed: true,
             fit: FitMode::Height,
             upscale: UpscaleModel::Anime,
+            keep_zoom: true,
+            remember_page: false,
         };
         assert_eq!(Config::parse("").upscale, UpscaleModel::Off);
         assert_eq!(Config::parse(&c.to_toml()), c);

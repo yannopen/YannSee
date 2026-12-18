@@ -39,6 +39,8 @@ pub struct App {
     pub no_upscale: bool,
     /// What Fit adjusts to (right-click menu).
     pub fit_mode: FitMode,
+    /// Keep the zoom level (and the area looked at) when changing image.
+    pub keep_zoom: bool,
     /// Smooth wheel scrolling: vertical centre the image is moving to, and current speed
     /// (image pixels per second). `None`: at rest.
     scroll_target: Option<f32>,
@@ -59,6 +61,7 @@ impl App {
             screen: (1, 1),
             no_upscale: false,
             fit_mode: FitMode::Page,
+            keep_zoom: false,
             scroll_target: None,
             scroll_speed: 0.0,
             basket: HashSet::new(),
@@ -115,8 +118,30 @@ impl App {
 
     /// New image displayed: back to Fit mode, horizontally centred; vertically at the top of the
     /// image, or at its bottom (`from_bottom`: arriving backwards, scrolling up from the next page).
-    pub fn on_image_shown(&mut self, width: u32, height: u32, from_bottom: bool) {
+    ///
+    /// With `keep_zoom`, a manual zoom level is kept: same area of the image (proportionally),
+    /// except for comic pages (`reading`), which start at their top (or bottom).
+    pub fn on_image_shown(&mut self, width: u32, height: u32, from_bottom: bool, reading: bool) {
+        let kept = match (self.keep_zoom, self.zoom, self.image_size) {
+            (true, ZoomMode::Manual(s), Some((pw, ph))) => {
+                Some((s, self.center.0 / pw.max(1) as f32, self.center.1 / ph.max(1) as f32))
+            }
+            _ => None,
+        };
         self.image_size = Some((width, height));
+        if let Some((s, rx, ry)) = kept {
+            self.stop_scroll();
+            self.zoom = ZoomMode::Manual(s);
+            let (w, h) = (width as f32, height as f32);
+            let y = match (reading, from_bottom) {
+                (true, true) => h,
+                (true, false) => 0.0,
+                (false, _) => ry * h,
+            };
+            self.center = (rx * w, y);
+            self.clamp_center();
+            return;
+        }
         self.zoom = ZoomMode::Fit;
         self.reset_center(from_bottom);
     }
@@ -342,7 +367,7 @@ mod tests {
     fn app() -> App {
         let mut a = App::new(None);
         a.set_screen(1000, 500);
-        a.on_image_shown(4000, 1000, false);
+        a.on_image_shown(4000, 1000, false, false);
         a
     }
 
@@ -351,7 +376,7 @@ mod tests {
         let mut a = App::new(None);
         a.set_screen(1000, 500);
         a.set_fit_mode(FitMode::Width);
-        a.on_image_shown(500, 1000, false);
+        a.on_image_shown(500, 1000, false, true);
         assert_eq!(a.scale(), 2.0); // 1000 px wide, 2000 px high on a 500 px screen
         assert_eq!(a.view_transform().unwrap().offset, [0.0, 0.0]); // top of the page
         assert!(!a.scroll_vertical(-100.0)); // already at the top: previous page
@@ -366,7 +391,7 @@ mod tests {
         }
         assert!(frames > 5 && frames < 120, "{frames} frames");
         assert_eq!(a.view_transform().unwrap().offset, [0.0, -1500.0]); // bottom of the page
-        a.on_image_shown(500, 1000, true); // arriving backwards: bottom of the page
+        a.on_image_shown(500, 1000, true, true); // arriving backwards: bottom of the page
         assert_eq!(a.view_transform().unwrap().offset, [0.0, -1500.0]);
         a.set_fit_mode(FitMode::Height);
         assert_eq!(a.scale(), 0.5);
@@ -378,7 +403,7 @@ mod tests {
         let mut a = App::new(None);
         a.set_screen(1000, 500);
         a.set_fit_mode(FitMode::Width);
-        a.on_image_shown(500, 1000, false);
+        a.on_image_shown(500, 1000, false, true);
         let start = a.center.1;
         assert!(a.scroll_vertical(100.0)); // 50 image px down
         assert_eq!(a.center.1, start); // nothing jumps: the motion is animated
@@ -392,6 +417,27 @@ mod tests {
         let peak = steps.iter().cloned().fold(0.0, f32::max);
         assert!(steps[0] < peak * 0.8, "starts gently: {steps:?}");
         assert!(steps.iter().all(|&d| d >= -1e-3), "never goes back: {steps:?}");
+    }
+
+    #[test]
+    fn keep_zoom_keeps_scale_and_area() {
+        let mut a = app(); // 4000x1000 on a 1000x500 screen
+        a.zoom_actual();
+        a.pan(-1000.0, 0.0); // look at the right part
+        let cx = a.center.0;
+        a.on_image_shown(4000, 1000, false, false);
+        assert_eq!(a.zoom, ZoomMode::Fit); // default: back to Fit
+        a.keep_zoom = true;
+        a.zoom_actual();
+        a.pan(-1000.0, 0.0);
+        a.on_image_shown(4000, 1000, false, false); // same size: same area
+        assert_eq!(a.zoom, ZoomMode::Manual(1.0));
+        assert!((a.center.0 - cx).abs() < 1.0);
+        a.on_image_shown(4000, 2000, false, true); // comic page: top of the page
+        assert_eq!(a.view_transform().unwrap().offset[1], 0.0);
+        a.zoom_fit();
+        a.on_image_shown(4000, 1000, false, false); // Fit stays Fit
+        assert_eq!(a.zoom, ZoomMode::Fit);
     }
 
     #[test]

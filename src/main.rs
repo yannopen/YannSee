@@ -12,6 +12,7 @@ mod app;
 mod cache;
 mod color;
 mod config;
+mod history;
 mod platform;
 mod renderer;
 mod ui;
@@ -32,7 +33,7 @@ use app::App;
 use cache::{ImageCache, LoaderEvent, Status};
 use config::{Config, UpscaleModel};
 use renderer::{GpuImage, Renderer};
-use ui::{CopyState, Overlay, UiAction, UiState};
+use ui::{CopyState, Overlay, ResumePrompt, UiAction, UiState};
 
 /// Double-click delay and tolerance (Windows defaults).
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
@@ -152,6 +153,8 @@ struct Viewer {
     rotator: Option<std::sync::mpsc::Sender<(PathBuf, bool)>>,
     /// The next new image shown starts at its bottom (scrolling up from the next page).
     enter_from_bottom: bool,
+    /// Last pages read in comics (history.txt), loaded when the first comic is opened.
+    history: Option<history::History>,
     /// Smooth scrolling: time of the last animated frame.
     last_anim: Option<Instant>,
     /// AI upscaling of comic pages beyond 100 %: thread (created on first use), upscaled pages
@@ -184,6 +187,7 @@ impl Viewer {
         app.basket = app::load_basket();
         app.no_upscale = config.windowed;
         app.fit_mode = config.fit;
+        app.keep_zoom = config.keep_zoom;
         Self {
             args,
             config,
@@ -209,6 +213,7 @@ impl Viewer {
             rotator: None,
             fit_window_pending: false,
             enter_from_bottom: false,
+            history: None,
             last_anim: None,
             upscaler: None,
             upscaled: Vec::new(),
@@ -244,7 +249,47 @@ impl Viewer {
         }
     }
 
+    /// Records the current comic page in the history (not while the resume question is open:
+    /// the remembered page must not be replaced by the first one). `true` if recorded.
+    fn record_reading(&mut self) -> bool {
+        if !self.config.remember_page || self.ui.resume.is_some() {
+            return false;
+        }
+        let (Some(path), Some(index)) = (&self.app.current_path, self.app.index) else { return false };
+        let Some((archive, _)) = cache::archive::split(path) else { return false };
+        let archive = archive.to_path_buf();
+        self.history.get_or_insert_with(history::History::load).record(&archive, index as u32 + 1);
+        true
+    }
+
+    /// Comic just opened: offers to resume at the remembered page, if any.
+    fn offer_resume(&mut self) {
+        if !self.config.remember_page {
+            return;
+        }
+        let Some(path) = self.app.current_path.clone() else { return };
+        let Some((archive, _)) = cache::archive::split(&path) else { return };
+        let total = self.app.files.len() as u32;
+        let page = self.history.get_or_insert_with(history::History::load).page(archive);
+        cache::trace(format_args!("BD : {total} pages, dernière lue {page:?}"));
+        if let Some(page) = page.filter(|p| *p > 1 && *p <= total) {
+            self.ui.resume = Some(ResumePrompt { album: file_name(archive), page, total });
+            self.redraw();
+        }
+    }
+
+    fn save_config(&self) {
+        let config = self.config;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = config.save() {
+                let _ = proxy.send_event(LoaderEvent::Notice(format!("config.toml non enregistré : {e}")));
+            }
+        });
+    }
+
     fn show(&mut self, path: PathBuf) {
+        self.ui.resume = None;
         if let Some(w) = &self.window {
             w.set_title(&format!("{} — YannSee", display_name(&path)));
         }
@@ -280,7 +325,8 @@ impl Viewer {
                 self.on_screen = Some(gpu.clone());
                 // Another version of the same image (screen ↔ full resolution): keep zoom and position.
                 if !same_image {
-                    self.app.on_image_shown(w, h, std::mem::take(&mut self.enter_from_bottom));
+                    let reading = cache::archive::is_virtual(&current);
+                    self.app.on_image_shown(w, h, std::mem::take(&mut self.enter_from_bottom), reading);
                     if self.fit_window_pending {
                         self.fit_window_pending = false;
                         self.fit_window_to_image();
@@ -305,7 +351,7 @@ impl Viewer {
                 self.redraw();
                 self.reveal_window();
                 // Fit width / height can enlarge beyond the screen version: ask for the full resolution.
-                if !same_image && self.app.fit_scale() > self.app.page_scale() * 1.001 {
+                if !same_image && self.app.scale() > self.app.page_scale() * 1.001 {
                     self.zoom(|_| {});
                 }
                 self.update_upscale();
@@ -620,6 +666,13 @@ impl Viewer {
 
     /// Opens another file (handed over by a second launch of YannSee).
     fn open_file(&mut self, path: PathBuf) {
+        // Another file is opened: keep where the current comic was left.
+        if self.record_reading()
+            && let Some(h) = &self.history
+            && let Err(e) = h.save()
+        {
+            cache::trace(format_args!("history.txt non enregistré : {e}"));
+        }
         self.ui.close_popups();
         self.opened_path = Some(path.clone());
         if cache::archive::is_archive(&path) {
@@ -771,6 +824,33 @@ impl Viewer {
             UiAction::ToggleWindowed => self.toggle_windowed(),
             UiAction::SetFit(mode) => self.set_fit(mode),
             UiAction::SetUpscale(model) => self.set_upscale(model),
+            UiAction::ToggleKeepZoom => {
+                self.config.keep_zoom = !self.config.keep_zoom;
+                self.app.keep_zoom = self.config.keep_zoom;
+                self.save_config();
+                self.toast(if self.config.keep_zoom {
+                    "Zoom conservé d'une image à l'autre"
+                } else {
+                    "Retour à l'ajustement à chaque image"
+                });
+            }
+            UiAction::ToggleRememberPage => {
+                self.config.remember_page = !self.config.remember_page;
+                self.ui.resume = None;
+                self.save_config();
+                self.toast(if self.config.remember_page {
+                    "BD : dernière page lue mémorisée"
+                } else {
+                    "BD : dernière page lue non mémorisée"
+                });
+            }
+            UiAction::Resume(yes) => {
+                let page = self.ui.resume.take().map(|r| r.page);
+                if yes && let Some(page) = page {
+                    self.go_to(page as usize - 1);
+                }
+                self.redraw();
+            }
             UiAction::ClearBasket => {
                 let n = self.app.basket.len();
                 self.app.basket.clear();
@@ -824,6 +904,8 @@ impl Viewer {
                 new_config.windowed = self.config.windowed;
                 new_config.fit = self.config.fit;
                 new_config.upscale = self.config.upscale;
+                new_config.keep_zoom = self.config.keep_zoom;
+                new_config.remember_page = self.config.remember_page;
                 self.config = new_config;
                 let (fit, full) = self.config.budgets();
                 if let Some(cache) = &self.cache {
@@ -883,6 +965,7 @@ impl Viewer {
                 if first && let Some(p) = current.and_then(|i| self.app.files.get(i)).cloned() {
                     self.app.current_path = Some(p.clone());
                     self.show(p);
+                    self.offer_resume();
                 }
                 self.redraw();
             }
@@ -1010,6 +1093,8 @@ impl Viewer {
             negative: self.negative,
             windowed: self.config.windowed,
             fit: self.config.fit,
+            keep_zoom: self.config.keep_zoom,
+            remember_page: self.config.remember_page,
             upscale: self.config.upscale,
             upscale_available: self.upscale_available,
             upscale_state: self.upscale_state(),
@@ -1188,6 +1273,13 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
     /// Closing (Escape, middle click, double click): select the last image viewed
     /// in Explorer, if it differs from the one that was opened.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // Reading position: a few KB, written before anything else (the process is ending).
+        if self.record_reading()
+            && let Some(h) = &self.history
+            && let Err(e) = h.save()
+        {
+            cache::trace(format_args!("history.txt non enregistré : {e}"));
+        }
         let Some(mut last) = self.app.current_path.clone() else { return };
         // Page of a comic archive: select the archive itself.
         if let Some((archive, _)) = cache::archive::split(&last) {

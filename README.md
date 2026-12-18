@@ -60,6 +60,10 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
   agrandie par Real-ESRGAN (*General x4v3* : traits nets, couleurs gardées, ~1,3 s par page ; *Anime 6B* : encore plus
   net mais couleurs en aplats, ~5 s) sur la carte graphique. La page normale s'affiche d'abord, la version IA la
   remplace dès qu'elle est prête. Demande `yannsee_upscale.dll` à côté de l'exe et les modèles dans `models\`.
+* **Garder le zoom** (clic droit → *Keep zoom level*) : le niveau de zoom reste le même d'une image à l'autre, sur la
+  même zone (pratique pour comparer des photos). Désactivé par défaut.
+* **Reprendre une BD** (clic droit → *Remember last page*, activé par défaut) : en rouvrant une BD, YannSee propose de
+  reprendre à la dernière page lue. L'historique ne contient pas le nom des albums, seulement une empreinte.
 * **Fit width / Fit height** (clic droit) : ajuster la largeur ou la hauteur de l'image à l'écran (gardé au
   lancement suivant) ; idéal en BD avec *Fit width*. Les
   `.cbr` au format RAR5 (WinRAR 5 et plus) ne sont pas encore pris en charge.
@@ -86,8 +90,9 @@ Une ancienne version les gardait à côté de l'exe : ils y sont encore lus tant
 
 | Fichier | Rôle |
 |---|---|
-| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`), `fit` (`page`, `width` ou `height`) |
+| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`), `fit` (`page`, `width` ou `height`), `keep_zoom`, `remember_page` |
 | `basket.txt` | Contenu du Basket (un chemin par ligne) |
+| `history.txt` | Dernière page lue de chaque BD (nom haché, page) |
 | `default.vlut` | LUT chargée au démarrage (facultatif, aussi accepté à côté de l'exe) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |
 
 ## Pour aller plus loin

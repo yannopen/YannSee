@@ -75,6 +75,10 @@ pub enum UiAction {
     ToggleWindowed,
     SetFit(crate::config::FitMode),
     SetUpscale(crate::config::UpscaleModel),
+    ToggleKeepZoom,
+    ToggleRememberPage,
+    /// Answer to the resume prompt: go to the remembered page, or stay at the first.
+    Resume(bool),
     CopyBasket,
     ClearBasket,
     SelectLut,
@@ -96,6 +100,17 @@ pub struct UiState {
     pub toast: Option<(String, Instant)>,
     /// Basket copy in progress.
     pub copy: Option<CopyState>,
+    /// Comic just reopened: offer to resume at the remembered page.
+    pub resume: Option<ResumePrompt>,
+}
+
+/// Question shown when a comic already read is reopened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumePrompt {
+    pub album: String,
+    /// Remembered page (1-based) and number of pages.
+    pub page: u32,
+    pub total: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +140,7 @@ impl UiState {
         self.hud
             || self.menu_at.is_some()
             || self.settings.is_some()
+            || self.resume.is_some()
             || self.toast_active()
             || self.copy.is_some()
             || in_basket
@@ -132,9 +148,10 @@ impl UiState {
 
     /// Closes menu / settings. `true` if there was something to close.
     pub fn close_popups(&mut self) -> bool {
-        let had = self.menu_at.is_some() || self.settings.is_some();
+        let had = self.menu_at.is_some() || self.settings.is_some() || self.resume.is_some();
         self.menu_at = None;
         self.settings = None;
+        self.resume = None;
         had
     }
 }
@@ -167,6 +184,9 @@ pub struct Info {
     /// Fit mode (whole page, width, height).
     pub fit: crate::config::FitMode,
     /// AI upscaling choice, which choices can be used (module files present), and its state.
+    /// Keep zoom level and remember the last comic page (right-click menu).
+    pub keep_zoom: bool,
+    pub remember_page: bool,
     pub upscale: crate::config::UpscaleModel,
     pub upscale_available: [bool; 3],
     pub upscale_state: Option<String>,
@@ -296,6 +316,8 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         let mut windowed_clicked = false;
         let mut fit_clicked = None;
         let mut upscale_clicked = None;
+        let mut keep_zoom_clicked = false;
+        let mut remember_clicked = false;
         let resp =
             egui::Area::new(Id::unique("context-menu")).fixed_pos(pos).order(Order::Foreground).show(ctx, |ui| {
                 Frame::menu(ui.style()).show(ui, |ui| {
@@ -325,6 +347,14 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         if ui.checkbox(&mut on, label).changed() {
                             fit_clicked = Some(mode);
                         }
+                    }
+                    let mut keep = info.keep_zoom;
+                    if ui.checkbox(&mut keep, "Keep zoom level").changed() {
+                        keep_zoom_clicked = true;
+                    }
+                    let mut remember = info.remember_page;
+                    if ui.checkbox(&mut remember, "Remember last page (comics)").changed() {
+                        remember_clicked = true;
                     }
                     ui.separator();
                     ui.label(RichText::new("AI upscale (comics, > 100 %)").color(DIM));
@@ -367,6 +397,12 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         if negative_clicked {
             actions.push(UiAction::ToggleNegative);
         }
+        if keep_zoom_clicked {
+            actions.push(UiAction::ToggleKeepZoom);
+        }
+        if remember_clicked {
+            actions.push(UiAction::ToggleRememberPage);
+        }
         if let Some(model) = upscale_clicked {
             actions.push(UiAction::SetUpscale(model));
         }
@@ -381,6 +417,27 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         if !actions.is_empty() {
             st.menu_at = None;
         }
+    }
+
+    // --- Resume reading (comic reopened) ------------------------------------------------
+    if let Some(r) = st.resume.clone() {
+        egui::Window::new("Reprendre la lecture")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(&r.album);
+                ui.label(format!("Vous étiez à la page {} sur {}.", r.page, r.total));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Reprendre page {}", r.page)).clicked() {
+                        actions.push(UiAction::Resume(true));
+                    }
+                    if ui.button("Depuis le début").clicked() {
+                        actions.push(UiAction::Resume(false));
+                    }
+                });
+            });
     }
 
     // --- Settings -------------------------------------------------------------------------
@@ -411,7 +468,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                     &mut cfg.select_in_explorer,
                     "À la fermeture, sélectionner la dernière image vue dans l'Explorateur",
                 );
-                ui.label(RichText::new("Enregistré dans config.toml, à côté de l'exécutable.").color(DIM));
+                ui.label(RichText::new("Enregistré dans %APPDATA%\\YannSee\\config.toml.").color(DIM));
                 ui.separator();
                 ui.label("Fichiers images dans Windows :");
                 ui.horizontal(|ui| {
