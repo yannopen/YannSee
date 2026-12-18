@@ -53,7 +53,8 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
   *Disable LUT*, *Settings (Max RAM Cache)…* (budget RAM, sélection dans l'Explorateur, association des fichiers).
 * **BD (`.cbr`, `.cbz`, 2026-12-18)** : ouvrir une archive la parcourt comme un dossier (pages en tri naturel,
   préchargement identique). **Molette dans une archive uniquement** : une page plus haute que l'écran défile
-  (20 % de l'écran par cran) ; en bas, le cran suivant passe à la page suivante (affichée en haut) ; en haut, à la
+  (20 % de l'écran par cran, **animé** : ressort critique amorti `App::animate`, ~0,3 s, départ et arrêt
+  en douceur, crans successifs cumulés ; une étape par image affichée, VSync) ; en bas, le cran suivant passe à la page suivante (affichée en haut) ; en haut, à la
   page précédente (affichée en bas). Ailleurs, la molette change d'image comme avant. Le conteneur est reconnu au contenu (un `.cbr` zip est lu). Titre de fenêtre
   « archive · page ». Rotation Alt+flèches refusée dans une archive ; *Copy Basket* extrait la page sous le nom
   « archive - page » ; à la fermeture, l'archive est sélectionnée dans l'Explorateur.

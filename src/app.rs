@@ -10,6 +10,9 @@ use crate::renderer::ViewTransform;
 pub const ZOOM_STEP: f32 = 1.25;
 const MIN_SCALE: f32 = 0.01;
 const MAX_SCALE: f32 = 64.0;
+/// Smooth wheel scrolling: angular frequency of the critically damped spring that moves the
+/// image towards its target (rad/s). Speed starts at zero, rises, then fades: ~0.3 s per notch.
+const SCROLL_SPRING: f32 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZoomMode {
@@ -36,6 +39,10 @@ pub struct App {
     pub no_upscale: bool,
     /// What Fit adjusts to (right-click menu).
     pub fit_mode: FitMode,
+    /// Smooth wheel scrolling: vertical centre the image is moving to, and current speed
+    /// (image pixels per second). `None`: at rest.
+    scroll_target: Option<f32>,
+    scroll_speed: f32,
     /// Selection basket (Ctrl+B), in memory only.
     pub basket: HashSet<PathBuf>,
 }
@@ -52,6 +59,8 @@ impl App {
             screen: (1, 1),
             no_upscale: false,
             fit_mode: FitMode::Page,
+            scroll_target: None,
+            scroll_speed: 0.0,
             basket: HashSet::new(),
         }
     }
@@ -113,6 +122,7 @@ impl App {
     }
 
     fn reset_center(&mut self, from_bottom: bool) {
+        self.stop_scroll();
         let Some((w, h)) = self.image_size else { return };
         self.center = (w as f32 * 0.5, if from_bottom { h as f32 } else { 0.0 });
         self.clamp_center();
@@ -156,12 +166,47 @@ impl App {
         }
         let half = view * 0.5 / s;
         let (top, bottom) = (half, h as f32 - half);
-        let at_edge = if dy > 0.0 { self.center.1 >= bottom - 0.01 } else { self.center.1 <= top + 0.01 };
+        // Successive notches add up: the edge is judged on where the image is going.
+        let from = self.scroll_target.unwrap_or(self.center.1);
+        let at_edge = if dy > 0.0 { from >= bottom - 0.01 } else { from <= top + 0.01 };
         if at_edge {
             return false;
         }
-        self.center.1 = (self.center.1 + dy / s).clamp(top, bottom);
+        self.scroll_target = Some((from + dy / s).clamp(top, bottom));
         true
+    }
+
+    /// Smooth scrolling in progress?
+    pub fn is_scrolling(&self) -> bool {
+        self.scroll_target.is_some()
+    }
+
+    /// Advances the smooth scrolling by `dt` seconds. Returns `true` while it is still moving.
+    pub fn animate(&mut self, dt: f32) -> bool {
+        let Some(target) = self.scroll_target else { return false };
+        // Critically damped spring, in small steps (stable whatever the frame rate).
+        let w = SCROLL_SPRING;
+        let mut left = dt.clamp(0.0, 0.1);
+        while left > 0.0 {
+            let h = left.min(0.004);
+            let accel = w * w * (target - self.center.1) - 2.0 * w * self.scroll_speed;
+            self.scroll_speed += accel * h;
+            self.center.1 += self.scroll_speed * h;
+            left -= h;
+        }
+        // At rest once within a quarter of a screen pixel and nearly still.
+        let s = self.scale();
+        if ((target - self.center.1) * s).abs() < 0.25 && (self.scroll_speed * s).abs() < 5.0 {
+            self.center.1 = target;
+            self.stop_scroll();
+        }
+        self.clamp_center();
+        self.scroll_target.is_some()
+    }
+
+    fn stop_scroll(&mut self) {
+        self.scroll_target = None;
+        self.scroll_speed = 0.0;
     }
 
     pub fn scale(&self) -> f32 {
@@ -173,6 +218,7 @@ impl App {
 
     /// Zoom centred on the screen (`factor` > 1 = in).
     pub fn zoom_by(&mut self, factor: f32) {
+        self.stop_scroll();
         let s = (self.scale() * factor).clamp(MIN_SCALE, MAX_SCALE);
         self.zoom = ZoomMode::Manual(s);
         self.clamp_center();
@@ -180,6 +226,7 @@ impl App {
 
     /// 100 %: 1 image pixel = 1 screen pixel.
     pub fn zoom_actual(&mut self) {
+        self.stop_scroll();
         self.zoom = ZoomMode::Manual(1.0);
         self.clamp_center();
     }
@@ -192,6 +239,7 @@ impl App {
     /// Mouse moved by (dx, dy) screen pixels during a drag (bounded: nothing moves on an axis
     /// where the image fits).
     pub fn pan(&mut self, dx: f32, dy: f32) {
+        self.stop_scroll();
         let s = self.scale();
         self.center.0 -= dx / s;
         self.center.1 -= dy / s;
@@ -312,12 +360,38 @@ mod tests {
             moves += 1;
         }
         assert_eq!(moves, 4); // 1500 px to scroll
+        let mut frames = 0;
+        while a.animate(1.0 / 60.0) {
+            frames += 1;
+        }
+        assert!(frames > 5 && frames < 120, "{frames} frames");
         assert_eq!(a.view_transform().unwrap().offset, [0.0, -1500.0]); // bottom of the page
         a.on_image_shown(500, 1000, true); // arriving backwards: bottom of the page
         assert_eq!(a.view_transform().unwrap().offset, [0.0, -1500.0]);
         a.set_fit_mode(FitMode::Height);
         assert_eq!(a.scale(), 0.5);
         assert!(!a.scroll_vertical(100.0)); // fits vertically: next page
+    }
+
+    #[test]
+    fn smooth_scroll_accelerates_then_slows_down() {
+        let mut a = App::new(None);
+        a.set_screen(1000, 500);
+        a.set_fit_mode(FitMode::Width);
+        a.on_image_shown(500, 1000, false);
+        let start = a.center.1;
+        assert!(a.scroll_vertical(100.0)); // 50 image px down
+        assert_eq!(a.center.1, start); // nothing jumps: the motion is animated
+        let mut steps = Vec::new();
+        let mut last = a.center.1;
+        while a.animate(1.0 / 60.0) {
+            steps.push(a.center.1 - last);
+            last = a.center.1;
+        }
+        assert!((a.center.1 - (start + 50.0)).abs() < 1e-3);
+        let peak = steps.iter().cloned().fold(0.0, f32::max);
+        assert!(steps[0] < peak * 0.8, "starts gently: {steps:?}");
+        assert!(steps.iter().all(|&d| d >= -1e-3), "never goes back: {steps:?}");
     }
 
     #[test]

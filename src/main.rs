@@ -151,6 +151,8 @@ struct Viewer {
     rotator: Option<std::sync::mpsc::Sender<(PathBuf, bool)>>,
     /// The next new image shown starts at its bottom (scrolling up from the next page).
     enter_from_bottom: bool,
+    /// Smooth scrolling: time of the last animated frame.
+    last_anim: Option<Instant>,
     /// Windowed mode: size the window to the next new image shown (launch, mode switch,
     /// file handed over). Browsing the folder keeps the window as it is.
     fit_window_pending: bool,
@@ -194,6 +196,7 @@ impl Viewer {
             rotator: None,
             fit_window_pending: false,
             enter_from_bottom: false,
+            last_anim: None,
             show_deadline: None,
             opened_path: opened,
         }
@@ -540,6 +543,8 @@ impl Viewer {
         if in_archive {
             let step = self.app.screen.1 as f32 * WHEEL_SCROLL;
             if self.app.scroll_vertical(if down { step } else { -step }) {
+                // Animated in render(): one step per displayed frame (VSync).
+                self.last_anim.get_or_insert_with(Instant::now);
                 self.redraw();
                 return;
             }
@@ -864,6 +869,16 @@ impl Viewer {
         } else {
             self.last_drag_frame = None;
         }
+        // Smooth scrolling: advance by the time since the previous frame, then ask for another.
+        let mut animating = false;
+        if self.app.is_scrolling() {
+            let now = Instant::now();
+            let dt = self.last_anim.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
+            animating = self.app.animate(dt);
+        }
+        if !animating {
+            self.last_anim = None;
+        }
         let view = self.app.view_transform();
         let mut actions = Vec::new();
         let mut repaint = false;
@@ -889,7 +904,7 @@ impl Viewer {
         for a in actions {
             self.on_ui_action(a);
         }
-        if repaint {
+        if repaint || animating {
             self.redraw();
         }
     }
