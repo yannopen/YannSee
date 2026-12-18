@@ -200,7 +200,7 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 * **Licence** : Apache-2.0 (`LICENSE`) ; `NOTICE` liste ce qui a d'autres termes (rawler LGPL-2.1, polices egui,
   données Unicode). À mettre à jour si une dépendance non permissive est ajoutée.
 * **Publier une version** : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, ~8 Mo) joint à une release GitHub
-  (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.2.1 le 2026-12-18 : réglages dans `%APPDATA%`). L'exe n'est jamais committé dans le dépôt.
+  (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.3.0 le 2026-12-18 : BD `.cbr` / `.cbz` et réglages dans `%APPDATA%` ; pas de v0.2.1 publiée). L'exe n'est jamais committé dans le dépôt.
 * **Juste après chaque release** (demande de l'utilisateur, 2026-12-18) : copier `yannsee.exe` + `LICENSE` + `NOTICE`
   de la release (le contenu du zip publié) à deux endroits, ignorés par git :
   * **`C:\proj\YannSee\releases\vX.Y.Z\`** : une copie par version, jamais modifiée ni effacée ;
