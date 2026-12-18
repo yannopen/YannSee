@@ -200,7 +200,8 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 
 ## 8. Règles de travail
 * Exe associé aux images **dans le registre réel** (vérifié le 2026-12-18 depuis le terminal de l'utilisateur) :
-  `target\release\yannsee.exe` (le `--register` vers `latest release` lancé depuis le bac à sable n'a pas eu lieu). Ne pas fermer son instance ; ne pas toucher à `basket.txt` / `config.toml` de
+  `target\release\yannsee.exe`, réenregistré pour de vrai (37 extensions, dont `.cbr`/`.cbz`) depuis son terminal le
+  2026-12-18 : choix de l'utilisateur, pour avoir l'agrandissement IA. Le compiler échoue si YannSee est ouvert. Ne pas fermer son instance ; ne pas toucher à `basket.txt` / `config.toml` de
   `%APPDATA%\YannSee` (copiés le 2026-12-18 depuis `target\release`, où les originaux restent). `target\release` ne sert
   plus qu'au développement : compiler ne gêne plus l'utilisateur. Tester avec une **copie de l'exe**,
   `YANNSEE_DATA_DIR` vers un dossier de test, et des **copies** d'images.
