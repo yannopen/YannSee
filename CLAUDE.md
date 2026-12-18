@@ -245,7 +245,13 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 * **Mesures** (RTX 3080 portable, page Antares 1080×1514 → 4320×6056) : **5,3 s** (PyTorch/cuDNN : 2,9 s fp32,
   2,0 s fp16). Contrôle exact sur 64×64 : écart max 7e-6 avec PyTorch. Bench :
   `cargo run --release -p yannsee-upscale --example bench -- check|page …`.
-* **Rendu** : traits nets, mais aplats « style animé » : la texture aquarelle / trame disparaît.
+* **Rendu** (Anime 6B) : traits nets, mais aplats « style animé » : la texture aquarelle / trame disparaît. Mélanges
+  essayés (prototype Python, 2026-12-18) : trait ESRGAN seul sur couleur bicubique → identique au bicubique (le halo
+  flou reste) ; bande autour du trait ou luminance ESRGAN + chroma bicubique → retombe sur l'aplat ESRGAN.
+* **Second modèle : `realesr-general-x4v3`** (SRVGGNetCompact : 34 conv 64 + PReLU, pixel shuffle x4 + entrée agrandie,
+  1,2 M paramètres, BSD-3, 4,9 Mo → `models/general_x4v3.ysm`). La DLL reconnaît la famille aux noms des poids
+  (`Arch::Rrdb` / `Arch::Srvgg`, `FLAG_PRELU`). **1,27 s par page** (PyTorch 0,61 s fp32), écart max 2,5e-6 avec PyTorch.
+  Rendu : traits nets, couleurs moins aplaties qu'Anime 6B, meilleur compromis pour les BD aquarellées.
 * **Pistes** : f16 (`SHADER_F16`, ~2x), intégration (option clic droit, calcul en arrière-plan de la page courante
   puis suivante, résultat dans le cache), NOTICE (Real-ESRGAN BSD-3) si le modèle est distribué.
 

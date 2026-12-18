@@ -91,12 +91,40 @@ class RRDBNet(nn.Module):
         return self.conv_last(lr(self.conv_hr(feat)))
 
 
+class SRVGGNetCompact(nn.Module):
+    """realesr-general-x4v3 / realesr-animevideov3: conv + PReLU stack, pixel shuffle x4,
+    added to the nearest-upsampled input (same as basicsr's SRVGGNetCompact)."""
+
+    def __init__(self, num_conv, nf=64, scale=4):
+        super().__init__()
+        self.scale = scale
+        layers = [nn.Conv2d(3, nf, 3, 1, 1), nn.PReLU(nf)]
+        for _ in range(num_conv):
+            layers += [nn.Conv2d(nf, nf, 3, 1, 1), nn.PReLU(nf)]
+        layers.append(nn.Conv2d(nf, 3 * scale * scale, 3, 1, 1))
+        self.body = nn.ModuleList(layers)
+
+    def forward(self, x):
+        out = x
+        for layer in self.body:
+            out = layer(out)
+        out = F.pixel_shuffle(out, self.scale)
+        return out + F.interpolate(x, scale_factor=self.scale, mode="nearest")
+
+
+def make_net(params):
+    if "conv_first.weight" in params:
+        nb = 1 + max(int(k.split(".")[1]) for k in params if k.startswith("body."))
+        return RRDBNet(nb)
+    n_layers = 1 + max(int(k.split(".")[1]) for k in params if k.startswith("body."))
+    return SRVGGNetCompact((n_layers - 3) // 2)
+
+
 def reference(params, page, out_dir, crop):
     import numpy as np
     from PIL import Image
 
-    nb = 1 + max(int(k.split(".")[1]) for k in params if k.startswith("body."))
-    net = RRDBNet(nb)
+    net = make_net(params)
     net.load_state_dict(params)
     net.eval()
     img = np.asarray(Image.open(page).convert("RGB"), dtype=np.float32) / 255.0

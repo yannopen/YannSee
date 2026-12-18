@@ -1,4 +1,6 @@
-//! Real-ESRGAN (RRDBNet, x4) upscaling on the GPU, in pure Rust (wgpu compute shaders).
+//! Real-ESRGAN upscaling (x4) on the GPU, in pure Rust (wgpu compute shaders). Two network
+//! families: RRDBNet (RealESRGAN_x4plus_anime_6B, x4plus) and SRVGGNetCompact
+//! (realesr-general-x4v3, realesr-animevideov3), recognised from the weight names.
 //!
 //! Optional YannSee module: built as `yannsee_upscale.dll` and loaded with `LoadLibrary` only
 //! when the user turns the option on, so it costs nothing at startup. It opens its own GPU
@@ -22,6 +24,7 @@ pub const ABI_VERSION: u32 = 1;
 const FLAG_LRELU: u32 = 1;
 const FLAG_RES1: u32 = 2;
 const FLAG_RES2: u32 = 4;
+const FLAG_PRELU: u32 = 8;
 /// Must match `OC`, `PX` and `workgroup_size` in conv.wgsl.
 const OC: u32 = 16;
 const PX: u32 = 4;
@@ -48,7 +51,8 @@ struct Params {
     acc_scale: f32,
     res1_scale: f32,
     res2_scale: f32,
-    _pad: u32,
+    /// PReLU slopes (one per output channel), with FLAG_PRELU.
+    a_base: u32,
 }
 
 /// Position of one convolution's weights and bias in the weight buffer.
@@ -75,7 +79,7 @@ pub struct Engine {
     layout: wgpu::BindGroupLayout,
     weights: wgpu::Buffer,
     layers: HashMap<String, Layer>,
-    blocks: usize,
+    arch: Arch,
     /// Tile size (input pixels) and context around each tile.
     tile: u32,
     pad: u32,
@@ -145,8 +149,13 @@ impl Engine {
             flat.extend(values);
         }
         let mut layers = HashMap::new();
+        let mut prelu = HashMap::new();
         for (name, (base, dims)) in &shapes {
             let Some(stem) = name.strip_suffix(".weight") else { continue };
+            if dims.len() == 1 {
+                prelu.insert(stem.to_string(), *base);
+                continue;
+            }
             if dims.len() != 4 || dims[2] != 3 || dims[3] != 3 {
                 return Err(format!("couche inattendue : {name} {dims:?}"));
             }
@@ -156,15 +165,34 @@ impl Engine {
             }
             layers.insert(stem.to_string(), Layer { w_base: *base, b_base: *b_base, cin: dims[1], cout: dims[0] });
         }
-        let blocks = (0..).take_while(|i| layers.contains_key(&format!("body.{i}.rdb1.conv1"))).count();
-        for name in ["conv_first", "conv_body", "conv_up1", "conv_up2", "conv_hr", "conv_last"] {
-            if !layers.contains_key(name) {
-                return Err(format!("couche absente : {name} (seul RRDBNet x4 est pris en charge)"));
+        let arch = if layers.contains_key("conv_first") {
+            let blocks = (0..).take_while(|i| layers.contains_key(&format!("body.{i}.rdb1.conv1"))).count();
+            for name in ["conv_first", "conv_body", "conv_up1", "conv_up2", "conv_hr", "conv_last"] {
+                if !layers.contains_key(name) {
+                    return Err(format!("couche absente : {name}"));
+                }
             }
-        }
-        if blocks == 0 || layers["conv_first"].cout != NF || layers["body.0.rdb1.conv1"].cout != GC {
-            return Err("architecture non prise en charge (RRDBNet 64/32 attendu)".into());
-        }
+            if blocks == 0 || layers["conv_first"].cout != NF || layers["body.0.rdb1.conv1"].cout != GC {
+                return Err("architecture non prise en charge (RRDBNet 64/32 attendu)".into());
+            }
+            Arch::Rrdb { blocks }
+        } else {
+            // SRVGGNetCompact: body.0 conv, body.1 PReLU, … body.N conv (3 x 16 channels).
+            let n = (0..).take_while(|i| shapes.contains_key(&format!("body.{i}.weight"))).count();
+            let mut convs = Vec::new();
+            for i in (0..n).step_by(2) {
+                let l = *layers.get(&format!("body.{i}")).ok_or(format!("couche absente : body.{i}"))?;
+                let a = prelu.get(&format!("body.{}", i + 1)).copied();
+                if (a.is_none()) != (i + 1 >= n) || l.cout != if i + 1 >= n { 3 * SCALE * SCALE } else { NF } {
+                    return Err("architecture non prise en charge (SRVGGNetCompact x4 64 attendu)".into());
+                }
+                convs.push((l, a));
+            }
+            if convs.len() < 2 || convs[0].0.cin != 3 {
+                return Err("architecture non reconnue".into());
+            }
+            Arch::Srvgg { convs }
+        };
 
         // Diagnostics: YANNSEE_UPSCALE_BACKEND=dx12 or vulkan forces a backend.
         let backends = match std::env::var("YANNSEE_UPSCALE_BACKEND").as_deref() {
@@ -194,11 +222,11 @@ impl Engine {
         }))
         .map_err(|e| format!("création du device : {e}"))?;
 
-        // Tile as large as the GPU's storage-buffer limit allows (2688 planes of floats).
+        // Tile as large as the GPU's storage-buffer limit allows.
         let max_bytes = (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size);
         let pad = 10;
-        let mut tile = 256;
-        while tile > 32 && arena_floats(tile + 2 * pad, tile + 2 * pad) * 4 > max_bytes {
+        let mut tile = if matches!(arch, Arch::Srvgg { .. }) { 512 } else { 256 };
+        while tile > 32 && arch.arena_floats(tile + 2 * pad, tile + 2 * pad) * 4 > max_bytes {
             tile -= 32;
         }
 
@@ -263,7 +291,7 @@ impl Engine {
             layout,
             weights,
             layers,
-            blocks,
+            arch,
             tile,
             pad,
             params_stride,
@@ -272,8 +300,16 @@ impl Engine {
         })
     }
 
-    /// The dispatches running the network on one tile of `w` x `h` input pixels.
-    fn plan(&self, w: u32, h: u32) -> (Vec<Params>, Vec<(u32, u32, u32)>, Regions) {
+    /// The dispatches running the network on one tile of `w` x `h` input pixels, and where the
+    /// input goes / the output comes from in the arena.
+    fn plan(&self, w: u32, h: u32) -> Plan {
+        match &self.arch {
+            Arch::Rrdb { blocks } => self.plan_rrdb(*blocks, w, h),
+            Arch::Srvgg { convs } => plan_srvgg(convs, w, h),
+        }
+    }
+
+    fn plan_rrdb(&self, blocks: usize, w: u32, h: u32) -> Plan {
         let r = Regions::new(w, h);
         let p = w * h;
         let mut params = Vec::new();
@@ -296,7 +332,7 @@ impl Engine {
                     acc_scale: scales[0],
                     res1_scale: scales[1],
                     res2_scale: scales[2],
-                    _pad: 0,
+                    a_base: 0,
                 });
             };
         let lay = |name: &str| self.layers[name];
@@ -306,7 +342,7 @@ impl Engine {
         conv(&lay("conv_first"), r.input, r.a, false, 0, plain, [0, 0]);
         conv(&lay("conv_first"), r.input, r.f0, false, 0, plain, [0, 0]);
         let bufs = [r.a, r.b, r.c];
-        for blk in 0..self.blocks {
+        for blk in 0..blocks {
             for k in 0..3 {
                 let buf = bufs[k];
                 for j in 1..5 {
@@ -344,7 +380,7 @@ impl Engine {
             prm.oh = oh;
             groups.push((ow.div_ceil(PX * WG.0), oh.div_ceil(WG.1), prm.cout.div_ceil(OC)));
         }
-        (params, groups, r)
+        (params, groups, r.input, r.out)
     }
 
     /// Upscales an RGB image given as planar f32 in [0, 1] (3 planes of `w` x `h`). Returns the
@@ -357,7 +393,7 @@ impl Engine {
         let full = self.tile + 2 * self.pad;
         let arena = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("arena"),
-            size: arena_floats(full.min(w), full.min(h)) * 4,
+            size: self.arch.arena_floats(full.min(w), full.min(h)) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -368,7 +404,7 @@ impl Engine {
                 let (xa, ya) = (tx.saturating_sub(self.pad), ty.saturating_sub(self.pad));
                 let (xb, yb) = ((tx + self.tile + self.pad).min(w), (ty + self.tile + self.pad).min(h));
                 let (tw, th) = (xb - xa, yb - ya);
-                let (params, groups, r) = self.plan(tw, th);
+                let (params, groups, in_base, out_base) = self.plan(tw, th);
 
                 // Tile input, planar.
                 let mut input = vec![0f32; (3 * tw * th) as usize];
@@ -379,7 +415,7 @@ impl Engine {
                         input[dst..dst + tw as usize].copy_from_slice(&rgb[src..src + tw as usize]);
                     }
                 }
-                self.queue.write_buffer(&arena, r.input as u64 * 4, bytemuck::cast_slice(&input));
+                self.queue.write_buffer(&arena, in_base as u64 * 4, bytemuck::cast_slice(&input));
 
                 let mut blob = vec![0u8; params.len() * self.params_stride as usize];
                 for (i, prm) in params.iter().enumerate() {
@@ -409,6 +445,8 @@ impl Engine {
                         },
                     ],
                 });
+                // Both families end with 3 x 16 values per input pixel (RRDB: 3 planes at x4;
+                // SRVGG: 48 planes at x1, rearranged below).
                 let out_len = 3 * (tw * 4) * (th * 4);
                 let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("readback"),
@@ -425,7 +463,7 @@ impl Engine {
                         pass.dispatch_workgroups(g.0, g.1, g.2);
                     }
                 }
-                enc.copy_buffer_to_buffer(&arena, r.out as u64 * 4, &staging, 0, out_len as u64 * 4);
+                enc.copy_buffer_to_buffer(&arena, out_base as u64 * 4, &staging, 0, out_len as u64 * 4);
                 let t_gpu = std::time::Instant::now();
                 self.queue.submit([enc.finish()]);
                 staging.map_async(wgpu::MapMode::Read, .., |_| {});
@@ -433,7 +471,15 @@ impl Engine {
                 gpu += t_gpu.elapsed().as_secs_f32();
                 {
                     let view = staging.get_mapped_range(..).map_err(|e| format!("lecture GPU : {e:?}"))?;
-                    let tile_out: &[f32] = bytemuck::cast_slice(&view);
+                    let raw: &[f32] = bytemuck::cast_slice(&view);
+                    let shuffled;
+                    let tile_out: &[f32] = match self.arch {
+                        Arch::Rrdb { .. } => raw,
+                        Arch::Srvgg { .. } => {
+                            shuffled = pixel_shuffle_add(raw, &input, tw, th);
+                            &shuffled
+                        }
+                    };
                     // Keep only the tile itself (drop the context), in full-image coordinates.
                     let (cw, ch) = ((self.tile.min(w - tx)) * 4, (self.tile.min(h - ty)) * 4);
                     let (ox, oy) = ((tx - xa) * 4, (ty - ya) * 4);
@@ -482,6 +528,87 @@ impl Engine {
     }
 }
 
+/// Dispatches of one tile (parameters, workgroup counts), then the arena offsets of the input
+/// image and of the network's output.
+type Plan = (Vec<Params>, Vec<(u32, u32, u32)>, u32, u32);
+
+/// Network family.
+enum Arch {
+    Rrdb {
+        blocks: usize,
+    },
+    /// Convolutions in order, with their PReLU slopes (none for the last one).
+    Srvgg {
+        convs: Vec<(Layer, Option<u32>)>,
+    },
+}
+
+impl Arch {
+    /// Arena size (floats) for a tile of `w` x `h` input pixels.
+    fn arena_floats(&self, w: u32, h: u32) -> u64 {
+        let planes = match self {
+            Arch::Rrdb { .. } => 2688,
+            Arch::Srvgg { .. } => 179,
+        };
+        planes * w as u64 * h as u64
+    }
+}
+
+/// SRVGGNetCompact: ping-pong between two 64-channel maps; the last convolution writes 48
+/// channels at the input resolution (pixel-shuffled on readback).
+fn plan_srvgg(convs: &[(Layer, Option<u32>)], w: u32, h: u32) -> Plan {
+    let p = w * h;
+    let (x, y, input, out) = (0, 64 * p, 128 * p, 131 * p);
+    let mut params = Vec::new();
+    let mut groups = Vec::new();
+    let mut src = input;
+    for (i, (l, a)) in convs.iter().enumerate() {
+        let dst = if i + 1 == convs.len() {
+            out
+        } else if i % 2 == 0 {
+            x
+        } else {
+            y
+        };
+        params.push(Params {
+            in_base: src,
+            out_base: dst,
+            w_base: l.w_base,
+            b_base: l.b_base,
+            cin: l.cin,
+            cout: l.cout,
+            ow: w,
+            oh: h,
+            flags: if a.is_some() { FLAG_PRELU } else { 0 },
+            acc_scale: 1.0,
+            a_base: a.unwrap_or(0),
+            ..Default::default()
+        });
+        groups.push((w.div_ceil(PX * WG.0), h.div_ceil(WG.1), l.cout.div_ceil(OC)));
+        src = dst;
+    }
+    (params, groups, input, out)
+}
+
+/// SRVGG output: 48 planes (`c * 16 + dy * 4 + dx`) at the input resolution → 3 planes at x4,
+/// plus the nearest-neighbour upscaled input (the network predicts a residual).
+fn pixel_shuffle_add(raw: &[f32], input: &[f32], w: u32, h: u32) -> Vec<f32> {
+    let (ow, oh) = (w * SCALE, h * SCALE);
+    let (plane, oplane) = ((w * h) as usize, (ow * oh) as usize);
+    let mut out = vec![0f32; 3 * oplane];
+    for c in 0..3usize {
+        for yy in 0..oh {
+            for xx in 0..ow {
+                let (sy, sx) = (yy / SCALE, xx / SCALE);
+                let k = c * 16 + ((yy % SCALE) * SCALE + xx % SCALE) as usize;
+                let i = (sy * w + sx) as usize;
+                out[c * oplane + (yy * ow + xx) as usize] = raw[k * plane + i] + input[c * plane + i];
+            }
+        }
+    }
+    out
+}
+
 /// Feature maps of one tile in the arena (element offsets), for an input plane of `w` x `h`.
 /// A, B, C: 192-channel buffers of the residual dense blocks (later reused by U1 and the
 /// output), F0: first features (kept for the long skip), U2 / U3: x4 maps (U2 first holds the
@@ -503,10 +630,6 @@ impl Regions {
         let p = w * h;
         Self { a: 0, b: 192 * p, c: 384 * p, f0: 576 * p, u1: 0, u2: 640 * p, u3: 1664 * p, input: 640 * p, out: 0 }
     }
-}
-
-fn arena_floats(w: u32, h: u32) -> u64 {
-    2688 * w as u64 * h as u64
 }
 
 // --- C interface (yannsee_upscale.dll) ------------------------------------------------------
