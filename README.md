@@ -43,6 +43,7 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 | Ajouter / retirer du Basket | `Ctrl + B` |
 | Mode spectre (fausses couleurs) | `S` |
 | Mode négatif | `I` |
+| Plein écran ↔ fenêtre | `Entrée` |
 | Informations (HUD) | `Tab` |
 | Menu (Basket, modes, mode fenêtré, LUT, réglages) | Clic droit |
 | Quitter | `Échap`, double-clic gauche ou clic du milieu |
@@ -63,7 +64,7 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
   image couleur (bleu = la plus basse, rouge = la plus haute).
 * **Mode négatif** (`I`, toutes les images) : combinable avec le mode spectre ; le négatif est appliqué d'abord
   (le spectre est alors inversé : rouge = la valeur la plus basse).
-* **Mode fenêtré** (clic droit → *Windowed mode*) : fenêtre redimensionnable, gardée au lancement suivant. Une image
+* **Mode fenêtré** (clic droit → *Windowed mode*, ou `Entrée`) : fenêtre redimensionnable, gardée au lancement suivant. Une image
   plus petite que l'écran s'ouvre à 100 % dans une fenêtre à sa taille ; une plus grande ouvre une fenêtre sur tout
   l'écran, image ajustée. Réduire la fenêtre réduit l'image. Le même menu ramène au plein écran.
 * **Rotation sans perte** : seule la balise d'orientation EXIF du fichier est modifiée ; l'image n'est pas recompressée.

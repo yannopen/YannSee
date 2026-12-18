@@ -353,6 +353,8 @@ impl Viewer {
                 KeyCode::NumpadSubtract => return self.zoom(|a| a.zoom_by(1.0 / app::ZOOM_STEP)),
                 KeyCode::NumpadDivide => return self.zoom(App::zoom_actual),
                 KeyCode::NumpadMultiply => return self.zoom(App::zoom_fit),
+                // Enter (main keyboard or numpad): full screen <-> windowed, like the menu entry.
+                KeyCode::Enter | KeyCode::NumpadEnter if !ev.repeat => return self.toggle_windowed(),
                 KeyCode::KeyB if self.modifiers.control_key() => return self.toggle_basket(),
                 KeyCode::ArrowLeft if self.modifiers.alt_key() => return self.rotate_jpeg(false),
                 KeyCode::ArrowRight if self.modifiers.alt_key() => return self.rotate_jpeg(true),

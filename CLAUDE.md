@@ -21,7 +21,7 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
 * **Lancement :** double-clic sur une image dans l'Explorateur (chemin en argument CLI) → ouverture en **plein écran
   sans bordure** (ou en fenêtre, voir *Mode fenêtré*). La fenêtre est créée invisible et n'apparaît qu'après une
   première image noire (jamais de flash blanc).
-* **Mode fenêtré** (menu clic droit *Windowed mode*, 2026-12-09) : fenêtre Windows normale, redimensionnable ; le mode
+* **Mode fenêtré** (menu clic droit *Windowed mode* ou touche `Entrée`, 2026-12-09 ; `Entrée` le 2026-12-18) : fenêtre Windows normale, redimensionnable ; le mode
   choisi est gardé dans `config.toml` (`windowed`) et repris au lancement suivant. À l'ouverture (lancement, bascule
   de mode, fichier transmis), la fenêtre prend la taille de l'image si elle tient dans la zone de travail de l'écran
   (image à 100 %, centrée, zone client min. 320×240), sinon toute la zone de travail (image ajustée). En parcourant le
@@ -279,4 +279,4 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 * **Pistes** : f16 (`SHADER_F16`, ~2x), variante `realesr-general-wdn-x4v3` (moins débruitée, garde le grain).
 
 ## 11. Backlog (demandes à faire)
-* `Entrée` : bascule plein écran ↔ fenêtré (même action que le menu clic droit *Windowed mode*) — demandé le 2026-12-09.
+* (vide — `Entrée` plein écran ↔ fenêtré : fait le 2026-12-18)

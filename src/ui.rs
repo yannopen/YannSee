@@ -316,7 +316,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         negative_clicked = true;
                     }
                     let mut windowed = info.windowed;
-                    if ui.checkbox(&mut windowed, "Windowed mode").changed() {
+                    if ui.checkbox(&mut windowed, "Windowed mode   (Enter)").changed() {
                         windowed_clicked = true;
                     }
                     use crate::config::FitMode;
