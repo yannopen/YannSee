@@ -1,0 +1,19 @@
+[package]
+name = "yannsee-upscale"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Optional YannSee module: Real-ESRGAN (RRDBNet x4) image upscaling on the GPU (wgpu compute shaders), loaded only on demand"
+
+[lib]
+name = "yannsee_upscale"
+# cdylib: yannsee_upscale.dll, loaded by YannSee with LoadLibrary when the option is turned on.
+# rlib: used directly by the benchmark example.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+wgpu = "30.0.2"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

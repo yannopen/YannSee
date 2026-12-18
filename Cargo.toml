@@ -1,3 +1,7 @@
+[workspace]
+# Optional upscaling module (yannsee_upscale.dll), built separately: cargo build --release -p yannsee-upscale
+members = ["upscale"]
+
 [package]
 name = "yannsee"
 version = "0.3.0"

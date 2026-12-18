@@ -8,3 +8,5 @@ config.toml
 /latest release/
 # One copy per published version
 /releases/
+# Neural network weights (downloaded / converted, never committed)
+/models/

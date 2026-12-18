@@ -229,5 +229,25 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   une page se décode après toutes les précédentes (lecture dans l'ordre fluide, `Fin` ≈ 1 s pour 150 Mo) ; les pages
   décodées au passage (≤ 256 Mo) sont gardées hors du budget du cache. RAR5 non pris en charge.
 
-## 10. Backlog (demandes à faire)
+## 10. Module facultatif d'agrandissement IA (`upscale/`, prototype du 2026-12-18)
+* **But** : dans une BD, au-delà de 100 %, remplacer l'agrandissement au plus proche par **Real-ESRGAN Anime 6B**
+  (RRDBNet x4, 6 blocs, 4,47 M paramètres). Option à activer (pas encore branchée dans YannSee).
+* **Architecture** : crate `yannsee-upscale` du workspace → `yannsee_upscale.dll` (Rust pur, wgpu compute), chargée par
+  `LoadLibrary` seulement à l'activation : rien au démarrage, exe inchangé. Interface C : `ys_upscale_abi_version`,
+  `ys_upscale_create(chemin .ysm)`, `ys_upscale_run(RGBA8 → RGBA8 x4)`, `ys_upscale_destroy`. La DLL ouvre son propre
+  device GPU (~0,5 s, une fois) : les objets Rust ne traversent pas une frontière de DLL.
+* **Calcul** : un seul shader de convolution 3x3 (`upscale/src/conv.wgsl`, **généré** par `tools/gen_conv_wgsl.py` :
+  accumulateurs déroulés, sinon 3-5x plus lent), ~100 passes par tuile ; toutes les cartes dans un seul buffer
+  (`Regions`), concaténations gratuites, résidus fusionnés. Tuiles 256 + 10 px de contexte (comme Real-ESRGAN).
+  **Vulkan** d'abord : FXC (DX12) met ~45 s à compiler le shader (`YANNSEE_UPSCALE_BACKEND=dx12|vulkan`).
+* **Poids** : `models/` (ignoré par git) : `RealESRGAN_x4plus_anime_6B.pth` (officiel, BSD-3, 17,9 Mo) converti en
+  `anime6b.ysm` par `tools/convert_esrgan.py` (aussi référence PyTorch pour les contrôles).
+* **Mesures** (RTX 3080 portable, page Antares 1080×1514 → 4320×6056) : **5,3 s** (PyTorch/cuDNN : 2,9 s fp32,
+  2,0 s fp16). Contrôle exact sur 64×64 : écart max 7e-6 avec PyTorch. Bench :
+  `cargo run --release -p yannsee-upscale --example bench -- check|page …`.
+* **Rendu** : traits nets, mais aplats « style animé » : la texture aquarelle / trame disparaît.
+* **Pistes** : f16 (`SHADER_F16`, ~2x), intégration (option clic droit, calcul en arrière-plan de la page courante
+  puis suivante, résultat dans le cache), NOTICE (Real-ESRGAN BSD-3) si le modèle est distribué.
+
+## 11. Backlog (demandes à faire)
 * `Entrée` : bascule plein écran ↔ fenêtré (même action que le menu clic droit *Windowed mode*) — demandé le 2026-12-09.
