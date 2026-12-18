@@ -1,6 +1,6 @@
 [package]
 name = "yannsee-setup"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "YannSee installer: one exe embedding the viewer, the AI upscaling module and its models (per-user install, no admin rights)"

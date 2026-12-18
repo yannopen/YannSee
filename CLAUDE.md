@@ -248,7 +248,7 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   **`--no-registry`** (obligatoire pour tester ailleurs que chez l'utilisateur : pas d'association, pas de clé).
   Testé le 2026-12-18 (dossier de test, `--no-registry`) : 7 fichiers identiques, IA trouvée dans `models\`,
   désinstallation complète ; la partie registre n'est vérifiable que par une vraie installation.
-  À la demande de l'utilisateur (2026-12-18), `latest release\YannSee-setup-0.4.1.exe` (non publié sur GitHub) à côté
+  À la demande de l'utilisateur (2026-12-18), `latest release\YannSee-setup-0.4.2.exe` (non publié sur GitHub) à côté
   du `yannsee.exe` v0.3.0.
 - **Publier une version** (≤ v0.3.0) : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, \~8 Mo) joint à une release GitHub
   (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.3.0 le 2026-12-18 : BD `.cbr` / `.cbz` et réglages dans `%APPDATA%` ; pas de v0.2.1 publiée). L'exe n'est jamais committé dans le dépôt.
