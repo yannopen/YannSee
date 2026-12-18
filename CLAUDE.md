@@ -199,12 +199,15 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   confirme ensuite une fois via « Ouvrir avec » (Windows interdit l'auto-désignation).
 
 ## 8. Règles de travail
-* L'utilisateur utilise **`latest release\yannsee.exe`** (associé aux 37 extensions depuis le 2026-12-18 ; avant :
-  `target\release`). Ne pas fermer son instance ; ne pas toucher à `basket.txt` / `config.toml` de
+* Exe associé aux images **dans le registre réel** (vérifié le 2026-12-18 depuis le terminal de l'utilisateur) :
+  `target\release\yannsee.exe` (le `--register` vers `latest release` lancé depuis le bac à sable n'a pas eu lieu). Ne pas fermer son instance ; ne pas toucher à `basket.txt` / `config.toml` de
   `%APPDATA%\YannSee` (copiés le 2026-12-18 depuis `target\release`, où les originaux restent). `target\release` ne sert
   plus qu'au développement : compiler ne gêne plus l'utilisateur. Tester avec une **copie de l'exe**,
   `YANNSEE_DATA_DIR` vers un dossier de test, et des **copies** d'images.
 * Pas d'envoi de touches / clics simulés quand l'utilisateur travaille sur le PC.
+* **Bac à sable** (constaté le 2026-12-18) : les commandes de Claude ne modifient vraiment que `C:\proj`, le scratchpad
+  et le réseau. Écrire dans `%APPDATA%\YannSee` ou le registre (`--register`) **depuis le terminal de l'utilisateur**
+  (`tools/fix_user_files.ps1` : copie modèles / panier, vérifie l'association) et y vérifier le résultat.
 * Après un changement notable : mettre à jour ce fichier, `README.md`, et `C:\proj\INDEX.md`.
 * **Licence** : Apache-2.0 (`LICENSE`) ; `NOTICE` liste ce qui a d'autres termes (rawler LGPL-2.1, polices egui,
   données Unicode). À mettre à jour si une dépendance non permissive est ajoutée.

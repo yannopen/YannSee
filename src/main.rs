@@ -747,6 +747,13 @@ impl Viewer {
         self.ensure_overlay();
         self.upscale_available =
             [UpscaleModel::Off, UpscaleModel::General, UpscaleModel::Anime].map(upscale::available);
+        cache::trace(format_args!(
+            "menu : IA disponible {:?} (DLL {:?}, General {:?}, Anime {:?})",
+            self.upscale_available,
+            upscale::dll_path(),
+            upscale::find_model(UpscaleModel::General),
+            upscale::find_model(UpscaleModel::Anime)
+        ));
         let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
         let pos = egui::pos2((self.cursor.x / scale) as f32, (self.cursor.y / scale) as f32);
         self.ui.menu_at = Some(pos);
@@ -1310,7 +1317,7 @@ fn register_types(register: bool, exts: &[&str]) -> std::io::Result<()> {
 }
 
 fn main() {
-    cache::trace(format_args!("démarrage"));
+    cache::trace(format_args!("démarrage (réglages : {:?})", platform::user_data_dir()));
     let args = parse_args();
 
     // `--register` / `--unregister`: file association, without opening a window.
