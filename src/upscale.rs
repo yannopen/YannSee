@@ -30,6 +30,22 @@ pub const SCALE: u32 = 4;
 /// x4 texture would take too much video memory.
 const MAX_OUTPUT_PIXELS: u64 = 80_000_000;
 
+/// Upscaled pages kept on the GPU (~100 MB of video memory each for an ordinary page).
+pub const MAX_KEPT: usize = 3;
+/// Requests waiting in the thread: the current page and the next one. Older ones belong to
+/// pages already left; coming back to such a page asks for it again.
+const MAX_PENDING: usize = 2;
+
+/// Which upscaled page to drop when there are too many: the furthest from the current page
+/// (`None`: no longer in the list, dropped first). The page on screen is never chosen.
+pub fn page_to_drop(pages: &[Option<usize>], current: Option<usize>) -> Option<usize> {
+    let distance = |p: &Option<usize>| match (p, current) {
+        (Some(p), Some(c)) => p.abs_diff(c),
+        _ => usize::MAX,
+    };
+    (0..pages.len()).filter(|&i| pages[i].is_none() || pages[i] != current).max_by_key(|&i| distance(&pages[i]))
+}
+
 /// Model file of each choice.
 pub fn model_file(model: UpscaleModel) -> Option<&'static str> {
     match model {
@@ -234,6 +250,9 @@ fn worker(rx: Receiver<Job>, proxy: EventLoopProxy<LoaderEvent>, uploader: GpuUp
             pending.retain(|(q, _)| *q != p);
             pending.push((p, m));
         }
+        if pending.len() > MAX_PENDING {
+            pending.drain(..pending.len() - MAX_PENDING);
+        }
         let Some((page, model)) = pending.pop() else { continue };
         if engine.as_ref().is_none_or(|(m, _)| *m != model) {
             engine = None;
@@ -295,4 +314,19 @@ fn upscale_page(
     let out = engine.run(px, w, h)?;
     let up = DecodedImage { width: ow, height: oh, pixels: Pixels::Rgba8Srgb(out), source: img.source, mono: img.mono };
     Ok(uploader.upload(&up))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_on_screen_is_never_dropped() {
+        // Oldest first: page 5 is on screen and the oldest; late results must not evict it.
+        assert_eq!(page_to_drop(&[Some(5), Some(6), Some(8), Some(9)], Some(5)), Some(3));
+        assert_eq!(page_to_drop(&[Some(1), Some(5), Some(6), Some(7)], Some(5)), Some(0));
+        // A page of another album goes first.
+        assert_eq!(page_to_drop(&[Some(5), None, Some(40)], Some(5)), Some(1));
+        assert_eq!(page_to_drop(&[Some(5)], Some(5)), None);
+    }
 }

@@ -744,20 +744,22 @@ impl Viewer {
         self.redraw();
     }
 
-    /// AI upscaling state for the HUD.
+    /// AI upscaling state for the HUD (comic pages only).
     fn upscale_state(&self) -> Option<String> {
         let name = match self.config.upscale {
             UpscaleModel::Off => return None,
             UpscaleModel::General => "General x4v3",
             UpscaleModel::Anime => "Anime 6B",
         };
-        let page = self.app.current_path.as_ref().filter(|p| cache::archive::is_virtual(p));
-        let state = match page {
-            None => "BD uniquement",
-            Some(_) if self.app.scale() <= 1.0001 => "au-delà de 100 %",
-            Some(p) if self.has_upscaled(p).is_some() => "affichée",
-            Some(p) if self.upscale_skipped.contains(p) => "pas pour cette page",
-            Some(_) => "calcul en cours…",
+        let page = self.app.current_path.as_ref().filter(|p| cache::archive::is_virtual(p))?;
+        let state = if self.app.scale() <= 1.0001 {
+            "au-delà de 100 %"
+        } else if self.has_upscaled(page).is_some() {
+            "affichée"
+        } else if self.upscale_skipped.contains(page) {
+            "pas pour cette page"
+        } else {
+            "calcul en cours…"
         };
         Some(format!("{name} — {state}"))
     }
@@ -1018,13 +1020,18 @@ impl Viewer {
                 if self.upscale_wanted.as_ref() == Some(&path) {
                     self.upscale_wanted = None;
                 }
-                // Keep the 3 most recent pages (an x4 page takes ~100 MB of video memory).
                 self.upscaled.retain(|(p, m, _)| !(*p == path && *m == model));
                 self.upscaled.push((path.clone(), model, gpu));
-                if self.upscaled.len() > 3 {
-                    self.upscaled.remove(0);
+                // Keep the pages around the current one, never dropping the one on screen.
+                self.upscaled.retain(|(_, m, _)| *m == self.config.upscale);
+                while self.upscaled.len() > upscale::MAX_KEPT {
+                    let pages: Vec<Option<usize>> =
+                        self.upscaled.iter().map(|(p, _, _)| self.app.files.iter().position(|f| f == p)).collect();
+                    let Some(i) = upscale::page_to_drop(&pages, self.app.index) else { break };
+                    cache::trace(format_args!("IA : page libérée {}", self.upscaled[i].0.display()));
+                    self.upscaled.remove(i);
                 }
-                self.choose_texture();
+                self.update_upscale();
                 // Current page ready: prepare the next one.
                 if self.app.current_path.as_ref() == Some(&path)
                     && self.upscale_target().is_some()
@@ -1096,6 +1103,7 @@ impl Viewer {
             keep_zoom: self.config.keep_zoom,
             remember_page: self.config.remember_page,
             upscale: self.config.upscale,
+            comic: self.app.current_path.as_deref().is_some_and(cache::archive::is_virtual),
             upscale_available: self.upscale_available,
             upscale_state: self.upscale_state(),
         }

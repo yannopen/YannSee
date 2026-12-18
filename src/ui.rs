@@ -188,6 +188,8 @@ pub struct Info {
     pub keep_zoom: bool,
     pub remember_page: bool,
     pub upscale: crate::config::UpscaleModel,
+    /// The current image is a page of a comic archive (AI upscaling applies to these only).
+    pub comic: bool,
     pub upscale_available: [bool; 3],
     pub upscale_state: Option<String>,
 }
@@ -356,22 +358,25 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                     if ui.checkbox(&mut remember, "Remember last page (comics)").changed() {
                         remember_clicked = true;
                     }
-                    ui.separator();
-                    ui.label(RichText::new("AI upscale (comics, > 100 %)").color(DIM));
-                    use crate::config::UpscaleModel;
-                    let choices = [
-                        (UpscaleModel::Off, "Off"),
-                        (UpscaleModel::General, "General x4v3"),
-                        (UpscaleModel::Anime, "Anime 6B"),
-                    ];
-                    for (i, (model, label)) in choices.into_iter().enumerate() {
-                        let radio = egui::RadioButton::new(info.upscale == model, label);
-                        if ui
-                            .add_enabled(info.upscale_available[i], radio)
-                            .on_disabled_hover_text("yannsee_upscale.dll ou fichier du modèle absent")
-                            .clicked()
-                        {
-                            upscale_clicked = Some(model);
+                    // Comic pages only: nothing to choose for an ordinary image.
+                    if info.comic {
+                        ui.separator();
+                        ui.label(RichText::new("AI upscale (> 100 %)").color(DIM));
+                        use crate::config::UpscaleModel;
+                        let choices = [
+                            (UpscaleModel::Off, "Off"),
+                            (UpscaleModel::General, "General x4v3"),
+                            (UpscaleModel::Anime, "Anime 6B"),
+                        ];
+                        for (i, (model, label)) in choices.into_iter().enumerate() {
+                            let radio = egui::RadioButton::new(info.upscale == model, label);
+                            if ui
+                                .add_enabled(info.upscale_available[i], radio)
+                                .on_disabled_hover_text("yannsee_upscale.dll ou fichier du modèle absent")
+                                .clicked()
+                            {
+                                upscale_clicked = Some(model);
+                            }
                         }
                     }
                     ui.separator();

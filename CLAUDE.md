@@ -283,12 +283,12 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   est **haché** (FNV-1a 64 du nom de fichier en minuscules, sans le chemin), la page est en clair. À la réouverture :
   fenêtre « Reprendre page N » / « Depuis le début » (Échap = début) ; tant qu'elle est ouverte, la page mémorisée
   n'est pas écrasée. Journal : ligne « BD : N pages, dernière lue … ».
-- **Dans YannSee** (`src/upscale.rs`) : menu clic droit *AI upscale (comics, > 100 %)* : *Off* / *General x4v3* /
+- **Dans YannSee** (`src/upscale.rs`) : menu clic droit *AI upscale (> 100 %)*, **visible seulement sur une page de BD** (choix de l'utilisateur : pas d'IA sur les images classiques) : *Off* / *General x4v3* /
   *Anime 6B* (`config.toml` : `upscale = "off" | "general" | "anime"`), choix grisés si la DLL ou le modèle manque.
   Ne s'applique qu'à une page de BD affichée au-delà de 100 %. Un thread à part (créé au premier usage) charge la DLL
   (`LoadLibraryW`, vérifie `ys_upscale_abi_version`), crée le moteur du modèle choisi, relit et décode la page
   lui-même, l'agrandit x4 et l'envoie au GPU comme une texture normale (`LoaderEvent::Upscaled`) ; main.rs affiche
-  la page du cache puis la remplace (`choose_texture`), et prépare ensuite la page suivante. 3 pages x4 gardées
+  la page du cache puis la remplace (`choose_texture`), et prépare ensuite la page suivante. 3 pages x4 gardées, la plus éloignée de la page courante est retirée, jamais celle à l'écran (`page_to_drop`)
   (\~100 Mo de VRAM chacune). Refus (message) : image HDR, sortie > 80 Mpx ou > texture max. Ligne « IA » du HUD.
   Fichiers : `yannsee_upscale.dll` à côté de l'exe ; modèles `general_x4v3.ysm`, `anime6b.ysm` dans `models\` à côté
   de l'exe ou dans `%APPDATA%\YannSee\models` (copiés là sur ce PC le 2026-12-18). Mesuré dans l'appli (Antares T01) :
