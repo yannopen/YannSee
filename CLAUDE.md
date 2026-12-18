@@ -167,6 +167,7 @@ src/
 ├── config.rs            # config.toml (budget RAM, sélection dans l'Explorateur)
 ├── platform.rs          # Win32 : priorités de threads, instance unique, association des fichiers, Explorateur
 ├── ui.rs                # Surimpression egui : HUD, badge, menu clic droit, réglages, messages
+├── history.rs           # BD : dernière page lue par album (noms hachés), history.txt
 ├── upscale.rs           # Agrandissement IA : chargement de la DLL à la demande, thread, envoi GPU
 ├── cache/
 │   ├── mod.rs           # Cache à deux niveaux, workers, priorités, scan du dossier, journal de diagnostic
