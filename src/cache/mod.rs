@@ -13,8 +13,10 @@
 //! Beyond the budget, the images furthest from the current index are freed.
 //! The main thread does no I/O, no decoding and no GPU upload.
 
+pub mod archive;
 pub mod decoder;
 pub mod orient;
+mod rar;
 pub mod resize;
 
 use std::collections::{HashMap, HashSet};
@@ -426,7 +428,8 @@ impl ImageCache {
     /// `initial`: file opened at launch, decoded even before the folder listing
     /// and during GPU initialisation (see [`ImageCache::set_gpu`]).
     pub fn new(proxy: EventLoopProxy<LoaderEvent>, config: CacheConfig, initial: Option<PathBuf>) -> Self {
-        let files: Vec<PathBuf> = initial.into_iter().collect();
+        // A comic archive is not an image: its pages arrive with the listing.
+        let files: Vec<PathBuf> = initial.filter(|p| !archive::is_archive(p)).into_iter().collect();
         let index_of = files.iter().cloned().enumerate().map(|(i, p)| (p, i)).collect();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -555,6 +558,22 @@ impl ImageCache {
         let proxy = self.proxy.clone();
         let file = file.to_path_buf();
         thread::spawn(move || {
+            if archive::is_archive(&file) {
+                let t0 = Instant::now();
+                match archive::list(&file, decoder::is_supported) {
+                    Ok(pages) if pages.is_empty() => {
+                        let _ = proxy.send_event(LoaderEvent::Notice(format!("{} : aucune image", short(&file))));
+                    }
+                    Ok(pages) => {
+                        trace(format_args!("archive {} : {} pages en {:?}", short(&file), pages.len(), t0.elapsed()));
+                        let _ = proxy.send_event(LoaderEvent::DirScanned { files: pages, current: Some(0) });
+                    }
+                    Err(e) => {
+                        let _ = proxy.send_event(LoaderEvent::Notice(format!("{} : {e}", short(&file))));
+                    }
+                }
+                return;
+            }
             let (files, current) = scan_dir(&file);
             let _ = proxy.send_event(LoaderEvent::DirScanned { files, current });
         });

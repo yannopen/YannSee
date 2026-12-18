@@ -47,6 +47,10 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
 * **Clic droit :** menu contextuel (egui) : *Add/Remove image to Basket*, *Copy Basket to Folder…* (sélecteur natif
   `rfd`, copie en arrière-plan, jamais d'écrasement : suffixe « (2) »), *Clear Basket*, *Select Color LUT (.vlut)…*,
   *Disable LUT*, *Settings (Max RAM Cache)…* (budget RAM, sélection dans l'Explorateur, association des fichiers).
+* **BD (`.cbr`, `.cbz`, 2026-12-18)** : ouvrir une archive la parcourt comme un dossier (pages en tri naturel,
+  préchargement identique). Le conteneur est reconnu au contenu (un `.cbr` zip est lu). Titre de fenêtre
+  « archive · page ». Rotation Alt+flèches refusée dans une archive ; *Copy Basket* extrait la page sous le nom
+  « archive - page » ; à la fermeture, l'archive est sélectionnée dans l'Explorateur.
 * **Images monocanal** (EXR displacement / hauteur / masque, EXR `Y`, PNG / TIFF / TGA / JPEG en niveaux de gris) :
   affichées en **noir et blanc**.
 * **Mode spectre** : `S` (ou menu clic droit *Spectrum mode*), **toutes les images** — fausses couleurs (palette Turbo,
@@ -64,6 +68,11 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
 * **Fenêtrage :** `winit` 0.30. **Rendu :** `wgpu` 30 (DX12 d'abord, Vulkan en secours) + `bytemuck`.
 * **Décodage :** `zune-jpeg` (JPEG SIMD), `image` (PNG, WebP, TIFF, BMP, GIF, TGA), `exr` (f16), `image` (Radiance `.hdr`, en f16 linéaire), `rawler` (RAW, dont
   Fuji X-Trans), `qcms` (profils ICC → sRGB).
+* **Archives de BD :** lecteur maison en Rust pur (`src/cache/archive.rs`, `rar.rs`) : ZIP (stocké / deflate via
+  `miniz_oxide`) et **RAR 2.9-4.x** (LZ + Huffman, filtres standard E8, E8E9, delta, RGB, audio reconnus par le CRC de
+  leur bytecode RarVM et exécutés nativement), écrit d'après la description du format (libarchive, BSD, en
+  référence). Chaque page est vérifiée par CRC32 (`crc32fast`). Non pris en charge (message d'erreur) : RAR5, PPMd,
+  filtre Itanium et programmes RarVM personnalisés, archives chiffrées ou en plusieurs volumes, ZIP64.
 * **Interface :** `egui` + `egui-wgpu` + `egui-winit` 0.37, **initialisés au premier usage** (aucun coût au démarrage).
 * **Dialogues natifs :** `rfd` (sur un thread à part : le rendu ne se fige jamais).
 * **Tri naturel :** `natord`. **API Windows :** `windows-sys` (priorités de threads, instance unique, registre,
@@ -141,7 +150,9 @@ src/
 │   ├── mod.rs           # Cache à deux niveaux, workers, priorités, scan du dossier, journal de diagnostic
 │   ├── decoder.rs       # Décodage multi-format (zune-jpeg, image, exr, rawler, qcms)
 │   ├── orient.rs        # Orientation EXIF (RAF, JPEG) + rotation JPEG sans perte
-│   └── resize.rs        # Réduction à la taille de l'écran (moyenne de surface, linéaire)
+│   ├── resize.rs        # Réduction à la taille de l'écran (moyenne de surface, linéaire)
+│   ├── archive.rs       # BD .cbr/.cbz : chemins virtuels « archive\page », index ZIP / RAR 4, pages solides
+│   └── rar.rs           # Décompression RAR 2.9-4.x (LZ + Huffman, filtres standard)
 ├── color/
 │   ├── mod.rs           # Profils ICC (qcms)
 │   └── vlut.rs          # Parser binaire .vlut
@@ -171,7 +182,9 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 * `cargo clippy --all-targets` doit rester sans avertissement ; `cargo fmt` (lignes de 120, `rustfmt.toml`).
 * Tests de diagnostic (`--ignored`) : `YANNSEE_PROBE=<dossier> cargo test --release probe -- --ignored --nocapture`
   (temps de décodage), `orient_probe` (orientation des fichiers d'un dossier), `rotate_real_jpeg`
-  (`YANNSEE_ROTATE_FILE=<copie d'un JPEG>`).
+  (`YANNSEE_ROTATE_FILE=<copie d'un JPEG>`), `archive_probe` (`YANNSEE_ARCHIVES=<dossier>` : décode toutes les pages
+  de chaque `.cbr` / `.cbz`, CRC vérifié, lecture seule ; 2026-12-18 : les 5 tomes Antares du NAS, 280 pages, dont un
+  RAR solide et des pages filtrées, tous corrects).
 * **Journal** : `YANNSEE_TRACE=<fichier>` → horodatage du démarrage, de l'init GPU, de chaque lecture / décodage /
   réduction / upload, des navigations, des rendus lents et des mouvements souris reçus en retard pendant un pan.
 * `yannsee.exe --register` / `--unregister` : association des 35 extensions (HKCU, sans droits admin) ; l'utilisateur
@@ -199,6 +212,9 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 * RAW affichés en linéaire sans courbe de tonalité (plus ternes qu'un JPEG d'appareil) : une `.vlut` corrige.
 * Sortie SDR seulement (pas de sortie HDR / scRGB de l'écran).
 * Le parcours du dossier ne suit pas les fichiers ajoutés/supprimés pendant la visualisation.
+* BD : lister un RAR sur le NAS prend 0,2-0,4 s (un en-tête par page, pas de répertoire central) ; RAR **solide** :
+  une page se décode après toutes les précédentes (lecture dans l'ordre fluide, `Fin` ≈ 1 s pour 150 Mo) ; les pages
+  décodées au passage (≤ 256 Mo) sont gardées hors du budget du cache. RAR5 non pris en charge.
 
 ## 10. Backlog (demandes à faire)
 * `Entrée` : bascule plein écran ↔ fenêtré (même action que le menu clic droit *Windowed mode*) — demandé le 2026-12-09.

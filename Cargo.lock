@@ -3718,11 +3718,13 @@ name = "yannsee"
 version = "0.2.1"
 dependencies = [
  "bytemuck",
+ "crc32fast",
  "egui",
  "egui-wgpu",
  "egui-winit",
  "exr",
  "image",
+ "miniz_oxide 0.8.9",
  "natord",
  "qcms",
  "rawler",

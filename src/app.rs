@@ -220,6 +220,14 @@ pub fn copy_files(files: &[PathBuf], dest: &Path, mut progress: impl FnMut(usize
     let mut errors = Vec::new();
     for (i, src) in files.iter().enumerate() {
         let result = match src.file_name() {
+            // Page of a comic archive: extracted under the archive's name + the page's name.
+            Some(name) if crate::cache::archive::is_virtual(src) => {
+                let (archive, _) = crate::cache::archive::split(src).expect("virtual path");
+                let stem = archive.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = format!("{stem} - {}", name.to_string_lossy());
+                crate::cache::archive::read(src)
+                    .and_then(|data| std::fs::write(free_destination(dest, std::ffi::OsStr::new(&name)), data))
+            }
             Some(name) => std::fs::copy(src, free_destination(dest, name)).map(|_| ()),
             None => Err(std::io::Error::other("nom de fichier invalide")),
         };

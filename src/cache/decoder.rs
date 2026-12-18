@@ -127,7 +127,7 @@ fn kind_of(path: &Path) -> Option<Kind> {
 
 /// All supported extensions (for file association).
 pub fn supported_extensions() -> Vec<&'static str> {
-    [JPEG_EXT, GENERIC_EXT, EXR_EXT, HDR_EXT, RAW_EXT].concat()
+    [JPEG_EXT, GENERIC_EXT, EXR_EXT, HDR_EXT, RAW_EXT, super::archive::ARCHIVE_EXT].concat()
 }
 
 /// JPEG file (the only format rotated losslessly with Alt+arrows)?
@@ -145,6 +145,9 @@ pub fn is_supported(path: &Path) -> bool {
 pub fn read_file(path: &Path) -> Result<Vec<u8>, DecodeError> {
     if kind_of(path).is_none() {
         return Err(DecodeError("format non supporté".into()));
+    }
+    if super::archive::is_virtual(path) {
+        return super::archive::read(path).map_err(|e| err("archive", e));
     }
     std::fs::read(path).map_err(|e| err("lecture", e))
 }

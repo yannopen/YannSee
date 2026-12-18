@@ -80,6 +80,14 @@ fn default_lut_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Window title: the file name, or "archive · page" for a page of a comic archive.
+fn display_name(p: &std::path::Path) -> String {
+    match cache::archive::split(p) {
+        Some((archive, entry)) => format!("{} · {entry}", file_name(archive)),
+        None => file_name(p),
+    }
+}
+
 fn file_name(p: &std::path::Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -153,7 +161,7 @@ struct Viewer {
 impl Viewer {
     fn new(args: Args, config: Config, proxy: EventLoopProxy<LoaderEvent>) -> Self {
         let opened = args.image.clone();
-        let mut app = App::new(args.image.clone());
+        let mut app = App::new(args.image.clone().filter(|p| !cache::archive::is_archive(p)));
         app.basket = app::load_basket();
         app.no_upscale = config.windowed;
         Self {
@@ -209,7 +217,7 @@ impl Viewer {
 
     fn show(&mut self, path: PathBuf) {
         if let Some(w) = &self.window {
-            w.set_title(&format!("{} — YannSee", file_name(&path)));
+            w.set_title(&format!("{} — YannSee", display_name(&path)));
         }
         let (Some(cache), Some(index)) = (&self.cache, self.app.index) else { return };
         cache::trace(format_args!("navigation -> {}", path.display()));
@@ -344,6 +352,10 @@ impl Viewer {
         let Some(path) = self.app.current_path.clone() else { return };
         if !cache::decoder::is_jpeg(&path) {
             self.toast("Rotation sans perte : JPEG uniquement");
+            return;
+        }
+        if cache::archive::is_virtual(&path) {
+            self.toast("Rotation impossible : la page est dans une archive");
             return;
         }
         let tx = self.rotator.get_or_insert_with(|| {
@@ -520,6 +532,20 @@ impl Viewer {
     fn open_file(&mut self, path: PathBuf) {
         self.ui.close_popups();
         self.opened_path = Some(path.clone());
+        if cache::archive::is_archive(&path) {
+            // Comic archive: its pages are shown once listed (DirScanned).
+            self.app.files = Vec::new();
+            self.app.index = None;
+            self.app.current_path = None;
+            if let Some(cache) = &self.cache {
+                cache.set_files(Vec::new(), 0);
+                cache.scan_dir_of(&path);
+            }
+            if let Some(w) = &self.window {
+                w.set_title(&format!("{} — YannSee", file_name(&path)));
+            }
+            return;
+        }
         self.app.files = vec![path.clone()];
         self.app.index = Some(0);
         self.app.current_path = Some(path.clone());
@@ -662,8 +688,15 @@ impl Viewer {
                 if let Some(cache) = &self.cache {
                     cache.set_files(files.clone(), current.unwrap_or(0));
                 }
+                // Comic archive just listed: nothing is shown yet, start at its first page.
+                let first = self.app.current_path.is_none()
+                    || self.app.current_path.as_ref().is_some_and(|p| !files.contains(p));
                 self.app.files = files;
                 self.app.index = current;
+                if first && let Some(p) = current.and_then(|i| self.app.files.get(i)).cloned() {
+                    self.app.current_path = Some(p.clone());
+                    self.show(p);
+                }
                 self.redraw();
             }
             LoaderEvent::CurrentChanged => {
@@ -921,7 +954,11 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
     /// Closing (Escape, middle click, double click): select the last image viewed
     /// in Explorer, if it differs from the one that was opened.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        let Some(last) = self.app.current_path.clone() else { return };
+        let Some(mut last) = self.app.current_path.clone() else { return };
+        // Page of a comic archive: select the archive itself.
+        if let Some((archive, _)) = cache::archive::split(&last) {
+            last = archive.to_path_buf();
+        }
         if !self.config.select_in_explorer || self.opened_path.as_ref() == Some(&last) {
             return;
         }

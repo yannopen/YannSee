@@ -2,6 +2,7 @@
 
 Visionneuse d'images plein écran pour Windows, instantanée, à l'ergonomie d'ACDSee (DOS / Win95), en Rust pur.
 JPEG, PNG, WebP, TIFF, BMP, GIF, TGA, OpenEXR, Radiance HDR et RAW (dont Fujifilm X-Trans), avec profils ICC et LUT couleur `.vlut`.
+BD au format `.cbr` (RAR 4) et `.cbz` (zip), lues comme un dossier d'images.
 
 ## Installation
 
@@ -46,6 +47,8 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 | Menu (Basket, modes, mode fenêtré, LUT, réglages) | Clic droit |
 | Quitter | `Échap`, double-clic gauche ou clic du milieu |
 
+* **BD** (`.cbr`, `.cbz`) : l'archive s'ouvre sur sa première page ; molette et flèches tournent les pages. Les
+  `.cbr` au format RAR5 (WinRAR 5 et plus) ne sont pas encore pris en charge.
 * **Photos verticales** (RAF, JPEG) : redressées automatiquement d'après leurs métadonnées.
 * **Images monocanal** (displacement, cartes de hauteur, masques — EXR ou PNG/TIFF en gris) : affichées en noir et
   blanc.
