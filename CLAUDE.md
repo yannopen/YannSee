@@ -191,10 +191,11 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   confirme ensuite une fois via « Ouvrir avec » (Windows interdit l'auto-désignation).
 
 ## 8. Règles de travail
-* L'utilisateur utilise `target\release\yannsee.exe` entre les sessions de travail : ne pas fermer son instance
-  (« Access is denied » au build = l'appli est ouverte), ne pas toucher à `basket.txt` / `config.toml`
-  (dans `%APPDATA%\YannSee`, ou encore à côté de l'exe tant que l'appli n'a rien réenregistré).
-  Tester avec une **copie de l'exe** dans un dossier temporaire et des **copies** d'images.
+* L'utilisateur utilise **`latest release\yannsee.exe`** (associé aux 37 extensions depuis le 2026-12-18 ; avant :
+  `target\release`). Ne pas fermer son instance ; ne pas toucher à `basket.txt` / `config.toml` de
+  `%APPDATA%\YannSee` (copiés le 2026-12-18 depuis `target\release`, où les originaux restent). `target\release` ne sert
+  plus qu'au développement : compiler ne gêne plus l'utilisateur. Tester avec une **copie de l'exe**,
+  `YANNSEE_DATA_DIR` vers un dossier de test, et des **copies** d'images.
 * Pas d'envoi de touches / clics simulés quand l'utilisateur travaille sur le PC.
 * Après un changement notable : mettre à jour ce fichier, `README.md`, et `C:\proj\INDEX.md`.
 * **Licence** : Apache-2.0 (`LICENSE`) ; `NOTICE` liste ce qui a d'autres termes (rawler LGPL-2.1, polices egui,
