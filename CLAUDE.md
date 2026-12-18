@@ -201,6 +201,9 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   données Unicode). À mettre à jour si une dépendance non permissive est ajoutée.
 * **Publier une version** : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, ~8 Mo) joint à une release GitHub
   (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.2.1 le 2026-12-18 : réglages dans `%APPDATA%`). L'exe n'est jamais committé dans le dépôt.
+* **Après chaque release** (demande de l'utilisateur, 2026-12-18) : copier `yannsee.exe` + `LICENSE` + `NOTICE` de la
+  release dans **`C:\proj\YannSee\latest release\`** (toujours ce dossier, toujours ce nom ; remplacer les anciens
+  fichiers, ignoré par git). Vérifier avant que l'exe de ce dossier n'est pas ouvert (sinon « Access is denied »).
 * Dépôt **public** : ne jamais committer de données personnelles (chemins du NAS, `basket.txt`, `config.toml`,
   images de l'utilisateur). Commits signés `yannopen <yannopen@users.noreply.github.com>` (config locale du dépôt).
 

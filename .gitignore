@@ -3,3 +3,6 @@
 basket.txt
 config.toml
 *.vlut
+
+# Copy of the last published release (exe used day to day, never committed)
+/latest release/
