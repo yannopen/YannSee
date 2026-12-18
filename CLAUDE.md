@@ -187,7 +187,7 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   RAR solide et des pages filtrées, tous corrects).
 * **Journal** : `YANNSEE_TRACE=<fichier>` → horodatage du démarrage, de l'init GPU, de chaque lecture / décodage /
   réduction / upload, des navigations, des rendus lents et des mouvements souris reçus en retard pendant un pan.
-* `yannsee.exe --register` / `--unregister` : association des 35 extensions (HKCU, sans droits admin) ; l'utilisateur
+* `yannsee.exe --register` / `--unregister` : association des 37 extensions (dont `.cbr`, `.cbz`) (HKCU, sans droits admin) ; l'utilisateur
   confirme ensuite une fois via « Ouvrir avec » (Windows interdit l'auto-désignation).
 
 ## 8. Règles de travail
