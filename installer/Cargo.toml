@@ -1,0 +1,20 @@
+[package]
+name = "yannsee-setup"
+version = "0.4.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "YannSee installer: one exe embedding the viewer, the AI upscaling module and its models (per-user install, no admin rights)"
+
+[[bin]]
+name = "yannsee-setup"
+path = "src/main.rs"
+
+[dependencies]
+miniz_oxide = "0.8"
+crc32fast = "1.5"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security"] }
+
+[build-dependencies]
+miniz_oxide = "0.8"
+crc32fast = "1.5"
+image = { version = "0.25.10", default-features = false, features = ["png"] }

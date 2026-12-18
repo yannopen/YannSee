@@ -174,6 +174,8 @@ assets/icon.png          # Icône (fenêtre, barre des tâches, exe, fichiers as
 tools/bake_vlut.py       # Génération des .vlut depuis une config OCIO (Python, hors build)
 tools/probe_window.ps1   # Test : taille de la fenêtre d'une copie de l'exe (mode fenêtré)
 tools/fix_user_files.ps1 # À lancer dans le terminal de l'utilisateur : modèles / panier dans APPDATA, association
+tools/build_installer.ps1 # Compile tout et produit YannSee-setup-<version>.exe
+installer/               # Crate yannsee-setup : installateur / désinstallateur (Rust pur)
 tools/convert_esrgan.py  # .pth Real-ESRGAN → .ysm (+ référence PyTorch)
 tools/gen_conv_wgsl.py   # Génère upscale/src/conv.wgsl (convolution déroulée)
 upscale/                 # Crate yannsee-upscale → yannsee_upscale.dll (Real-ESRGAN en wgpu, Rust pur)
@@ -219,8 +221,17 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   (`tools/fix_user_files.ps1` : copie modèles / panier, vérifie l'association) et y vérifier le résultat.
 * Après un changement notable : mettre à jour ce fichier, `README.md`, et `C:\proj\INDEX.md`.
 * **Licence** : Apache-2.0 (`LICENSE`) ; `NOTICE` liste ce qui a d'autres termes (rawler LGPL-2.1, polices egui,
-  données Unicode). À mettre à jour si une dépendance non permissive est ajoutée.
-* **Publier une version** : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, ~8 Mo) joint à une release GitHub
+  données Unicode, modèles Real-ESRGAN BSD-3 avec le texte de la licence). À mettre à jour si une dépendance non permissive est ajoutée.
+* **Installateur** (`installer/`, crate `yannsee-setup`, 2026-12-18) : `tools/build_installer.ps1` compile la
+  visionneuse, la DLL, puis `target\release\YannSee-setup-<version>.exe` (~31 Mo : exe + DLL + `models\*.ysm` +
+  `LICENSE` + `NOTICE`, compressés par `installer/build.rs`, CRC vérifié à l'installation). Installation par
+  utilisateur sans droits admin dans `%LOCALAPPDATA%\Programs\YannSee`, `yannsee.exe --register`, clé HKCU
+  `…\Uninstall\YannSee` (Paramètres → Applications) ; `uninstall.exe --uninstall` se copie dans %TEMP% pour pouvoir
+  s'effacer, ne supprime que ses fichiers et garde `%APPDATA%\YannSee`. Options de test : `--silent`, `--dir <dossier>`,
+  **`--no-registry`** (obligatoire pour tester ailleurs que chez l'utilisateur : pas d'association, pas de clé).
+  Testé le 2026-12-18 (dossier de test, `--no-registry`) : 7 fichiers identiques, IA trouvée dans `models\`,
+  désinstallation complète ; la partie registre n'est vérifiable que par une vraie installation.
+* **Publier une version** (≤ v0.3.0) : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, ~8 Mo) joint à une release GitHub
   (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.3.0 le 2026-12-18 : BD `.cbr` / `.cbz` et réglages dans `%APPDATA%` ; pas de v0.2.1 publiée). L'exe n'est jamais committé dans le dépôt.
 * **Juste après chaque release** (demande de l'utilisateur, 2026-12-18) : copier `yannsee.exe` + `LICENSE` + `NOTICE`
   de la release (le contenu du zip publié) à deux endroits, ignorés par git :

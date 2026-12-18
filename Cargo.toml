@@ -1,10 +1,11 @@
 [workspace]
 # Optional upscaling module (yannsee_upscale.dll), built separately: cargo build --release -p yannsee-upscale
-members = ["upscale"]
+# Installer (yannsee-setup.exe, embeds the release builds): tools/build_installer.ps1
+members = ["upscale", "installer"]
 
 [package]
 name = "yannsee"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/yannopen/YannSee"
@@ -34,6 +35,13 @@ codegen-units = 4
 strip = true
 
 # Décodeurs optimisés même en debug (sinon un RAW 40 Mpx prend des dizaines de secondes).
+# Build scripts optimised (the installer's compresses ~50 MB).
+[profile.release.build-override]
+opt-level = 3
+
+[profile.dev.build-override]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 2
 

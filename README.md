@@ -6,8 +6,14 @@ BD au format `.cbr` (RAR 4) et `.cbz` (zip), lues comme un dossier d'images.
 
 ## Installation
 
-**Exécutable prêt à l'emploi** : page [Releases](https://github.com/yannopen/YannSee/releases/latest)
-(`YannSee-vX.Y.Z-windows-x64.zip`, Windows 10/11 x64). Extraire `yannsee.exe` dans un dossier.
+**Programme d'installation** (à partir de la v0.4.0) : `YannSee-setup-X.Y.Z.exe` (~31 Mo, Windows 10/11 x64), sur la
+page [Releases](https://github.com/yannopen/YannSee/releases/latest). Il installe YannSee pour votre compte, sans droits
+administrateur, dans `%LOCALAPPDATA%\Programs\YannSee` : la visionneuse, l'agrandissement IA et ses deux modèles, et
+l'association des images et des BD. Désinstallation : Paramètres → Applications → YannSee (vos réglages et votre
+panier, dans `%APPDATA%\YannSee`, sont conservés). Programme non signé : Windows SmartScreen peut demander une
+confirmation (« Informations complémentaires » → « Exécuter quand même »).
+
+Versions précédentes : zip `YannSee-vX.Y.Z-windows-x64.zip`, extraire `yannsee.exe` dans un dossier.
 
 **Depuis les sources** :
 
