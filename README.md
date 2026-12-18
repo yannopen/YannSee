@@ -47,7 +47,10 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 | Menu (Basket, modes, mode fenêtré, LUT, réglages) | Clic droit |
 | Quitter | `Échap`, double-clic gauche ou clic du milieu |
 
-* **BD** (`.cbr`, `.cbz`) : l'archive s'ouvre sur sa première page ; molette et flèches tournent les pages. Les
+* **BD** (`.cbr`, `.cbz`) : l'archive s'ouvre sur sa première page. La molette fait défiler une page plus haute que
+  l'écran, puis passe à la suivante en bas (à la précédente en haut) ; les flèches tournent les pages.
+* **Fit width / Fit height** (clic droit) : ajuster la largeur ou la hauteur de l'image à l'écran (gardé au
+  lancement suivant) ; idéal en BD avec *Fit width*. Les
   `.cbr` au format RAR5 (WinRAR 5 et plus) ne sont pas encore pris en charge.
 * **Photos verticales** (RAF, JPEG) : redressées automatiquement d'après leurs métadonnées.
 * **Images monocanal** (displacement, cartes de hauteur, masques — EXR ou PNG/TIFF en gris) : affichées en noir et
@@ -72,7 +75,7 @@ Une ancienne version les gardait à côté de l'exe : ils y sont encore lus tant
 
 | Fichier | Rôle |
 |---|---|
-| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`) |
+| `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`), `fit` (`page`, `width` ou `height`) |
 | `basket.txt` | Contenu du Basket (un chemin par ligne) |
 | `default.vlut` | LUT chargée au démarrage (facultatif, aussi accepté à côté de l'exe) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |
 

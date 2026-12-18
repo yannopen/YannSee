@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::config::FitMode;
 use crate::renderer::ViewTransform;
 
 /// Factor applied by `+` / `-`.
@@ -12,7 +13,8 @@ const MAX_SCALE: f32 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZoomMode {
-    /// Whole image fitted to the screen, aspect ratio kept (default mode).
+    /// Image fitted to the screen according to `App::fit_mode` (whole page, width or height),
+    /// aspect ratio kept (default mode).
     Fit,
     /// Fixed scale: screen pixels per image pixel.
     Manual(f32),
@@ -32,6 +34,8 @@ pub struct App {
     pub screen: (u32, u32),
     /// Windowed mode: Fit never enlarges an image beyond 100 %.
     pub no_upscale: bool,
+    /// What Fit adjusts to (right-click menu).
+    pub fit_mode: FitMode,
     /// Selection basket (Ctrl+B), in memory only.
     pub basket: HashSet<PathBuf>,
 }
@@ -47,6 +51,7 @@ impl App {
             center: (0.0, 0.0),
             screen: (1, 1),
             no_upscale: false,
+            fit_mode: FitMode::Page,
             basket: HashSet::new(),
         }
     }
@@ -99,18 +104,64 @@ impl App {
         self.files.len().saturating_sub(1)
     }
 
-    /// New image displayed: back to Fit mode, centred.
-    pub fn on_image_shown(&mut self, width: u32, height: u32) {
+    /// New image displayed: back to Fit mode, horizontally centred; vertically at the top of the
+    /// image, or at its bottom (`from_bottom`: arriving backwards, scrolling up from the next page).
+    pub fn on_image_shown(&mut self, width: u32, height: u32, from_bottom: bool) {
         self.image_size = Some((width, height));
         self.zoom = ZoomMode::Fit;
-        self.center = (width as f32 * 0.5, height as f32 * 0.5);
+        self.reset_center(from_bottom);
     }
 
-    pub fn fit_scale(&self) -> f32 {
+    fn reset_center(&mut self, from_bottom: bool) {
+        let Some((w, h)) = self.image_size else { return };
+        self.center = (w as f32 * 0.5, if from_bottom { h as f32 } else { 0.0 });
+        self.clamp_center();
+    }
+
+    /// Scale at which the whole image fits on screen (the resolution of the cache's screen
+    /// versions: zooming beyond it needs the full resolution).
+    pub fn page_scale(&self) -> f32 {
         let Some((w, h)) = self.image_size else { return 1.0 };
         let (sw, sh) = (self.screen.0 as f32, self.screen.1 as f32);
         let s = (sw / w as f32).min(sh / h as f32);
         if self.no_upscale { s.min(1.0) } else { s }
+    }
+
+    /// Scale of the Fit mode: whole page, width or height of the screen.
+    pub fn fit_scale(&self) -> f32 {
+        let Some((w, h)) = self.image_size else { return 1.0 };
+        let s = match self.fit_mode {
+            FitMode::Page => return self.page_scale(),
+            FitMode::Width => self.screen.0 as f32 / w as f32,
+            FitMode::Height => self.screen.1 as f32 / h as f32,
+        };
+        if self.no_upscale { s.min(1.0) } else { s }
+    }
+
+    /// Changes the fit mode and goes back to Fit (top of the image).
+    pub fn set_fit_mode(&mut self, mode: FitMode) {
+        self.fit_mode = mode;
+        self.zoom_fit();
+    }
+
+    /// Wheel in a comic archive: scrolls the image vertically by `dy` screen pixels (> 0 =
+    /// down). Returns `false` when it cannot move that way (edge reached, or the image fits):
+    /// it is then time to turn the page.
+    pub fn scroll_vertical(&mut self, dy: f32) -> bool {
+        let Some((_, h)) = self.image_size else { return false };
+        let s = self.scale();
+        let view = self.screen.1 as f32;
+        if h as f32 * s <= view + 0.5 {
+            return false;
+        }
+        let half = view * 0.5 / s;
+        let (top, bottom) = (half, h as f32 - half);
+        let at_edge = if dy > 0.0 { self.center.1 >= bottom - 0.01 } else { self.center.1 <= top + 0.01 };
+        if at_edge {
+            return false;
+        }
+        self.center.1 = (self.center.1 + dy / s).clamp(top, bottom);
+        true
     }
 
     pub fn scale(&self) -> f32 {
@@ -135,16 +186,12 @@ impl App {
 
     pub fn zoom_fit(&mut self) {
         self.zoom = ZoomMode::Fit;
-        if let Some((w, h)) = self.image_size {
-            self.center = (w as f32 * 0.5, h as f32 * 0.5);
-        }
+        self.reset_center(false);
     }
 
-    /// Mouse moved by (dx, dy) screen pixels during a drag.
+    /// Mouse moved by (dx, dy) screen pixels during a drag (bounded: nothing moves on an axis
+    /// where the image fits).
     pub fn pan(&mut self, dx: f32, dy: f32) {
-        if self.zoom == ZoomMode::Fit {
-            return;
-        }
         let s = self.scale();
         self.center.0 -= dx / s;
         self.center.1 -= dy / s;
@@ -247,8 +294,30 @@ mod tests {
     fn app() -> App {
         let mut a = App::new(None);
         a.set_screen(1000, 500);
-        a.on_image_shown(4000, 1000);
+        a.on_image_shown(4000, 1000, false);
         a
+    }
+
+    #[test]
+    fn fit_width_scrolls_then_turns_the_page() {
+        let mut a = App::new(None);
+        a.set_screen(1000, 500);
+        a.set_fit_mode(FitMode::Width);
+        a.on_image_shown(500, 1000, false);
+        assert_eq!(a.scale(), 2.0); // 1000 px wide, 2000 px high on a 500 px screen
+        assert_eq!(a.view_transform().unwrap().offset, [0.0, 0.0]); // top of the page
+        assert!(!a.scroll_vertical(-100.0)); // already at the top: previous page
+        let mut moves = 0;
+        while a.scroll_vertical(400.0) {
+            moves += 1;
+        }
+        assert_eq!(moves, 4); // 1500 px to scroll
+        assert_eq!(a.view_transform().unwrap().offset, [0.0, -1500.0]); // bottom of the page
+        a.on_image_shown(500, 1000, true); // arriving backwards: bottom of the page
+        assert_eq!(a.view_transform().unwrap().offset, [0.0, -1500.0]);
+        a.set_fit_mode(FitMode::Height);
+        assert_eq!(a.scale(), 0.5);
+        assert!(!a.scroll_vertical(100.0)); // fits vertically: next page
     }
 
     #[test]

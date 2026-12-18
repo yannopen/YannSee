@@ -35,6 +35,10 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
   si elle diffère de l'image ouverte au départ (désactivable dans les réglages).
 * **Zoom & Pan :**
   * Par défaut : **Fit to Screen** (ratio conservé, fond noir `#000000`).
+  * Menu clic droit *Fit width* / *Fit height* (2026-12-18) : le mode Fit ajuste la largeur ou la hauteur de l'écran
+    au lieu de l'image entière ; recliquer l'option active revient à l'image entière. Gardé dans `config.toml`
+    (`fit = "page" | "width" | "height"`). Une image plus haute que l'écran s'ouvre en haut ; au-delà de la version
+    écran, la pleine définition est demandée. Le glisser déplace l'image dès qu'elle dépasse l'écran.
   * `+` / `-` (ou pavé numérique) : zoom avant / arrière centré (facteur 1,25).
   * `/` du pavé numérique ou `1` : zoom 100 % (1 pixel image = 1 pixel écran).
   * `*` du pavé numérique ou `0` : retour au mode Fit.
@@ -48,7 +52,9 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
   `rfd`, copie en arrière-plan, jamais d'écrasement : suffixe « (2) »), *Clear Basket*, *Select Color LUT (.vlut)…*,
   *Disable LUT*, *Settings (Max RAM Cache)…* (budget RAM, sélection dans l'Explorateur, association des fichiers).
 * **BD (`.cbr`, `.cbz`, 2026-12-18)** : ouvrir une archive la parcourt comme un dossier (pages en tri naturel,
-  préchargement identique). Le conteneur est reconnu au contenu (un `.cbr` zip est lu). Titre de fenêtre
+  préchargement identique). **Molette dans une archive uniquement** : une page plus haute que l'écran défile
+  (20 % de l'écran par cran) ; en bas, le cran suivant passe à la page suivante (affichée en haut) ; en haut, à la
+  page précédente (affichée en bas). Ailleurs, la molette change d'image comme avant. Le conteneur est reconnu au contenu (un `.cbr` zip est lu). Titre de fenêtre
   « archive · page ». Rotation Alt+flèches refusée dans une archive ; *Copy Basket* extrait la page sous le nom
   « archive - page » ; à la fermeture, l'archive est sélectionnée dans l'Explorateur.
 * **Images monocanal** (EXR displacement / hauteur / masque, EXR `Y`, PNG / TIFF / TGA / JPEG en niveaux de gris) :

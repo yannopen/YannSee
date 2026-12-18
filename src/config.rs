@@ -6,11 +6,31 @@
 //! max_ram_mb = 2048
 //! select_in_explorer = true
 //! windowed = false
+//! fit = "page"
 //! ```
 
 pub const DEFAULT_MAX_RAM_MB: u32 = 2048;
 pub const MIN_RAM_MB: u32 = 256;
 pub const MAX_RAM_MB: u32 = 65536;
+
+/// What "Fit" adjusts the image to: the whole page, its width or its height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FitMode {
+    #[default]
+    Page,
+    Width,
+    Height,
+}
+
+impl FitMode {
+    fn name(self) -> &'static str {
+        match self {
+            FitMode::Page => "page",
+            FitMode::Width => "width",
+            FitMode::Height => "height",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -20,11 +40,13 @@ pub struct Config {
     pub select_in_explorer: bool,
     /// Windowed mode instead of borderless full screen (last mode chosen, kept between launches).
     pub windowed: bool,
+    /// Fit mode chosen in the right-click menu (kept between launches).
+    pub fit: FitMode,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { max_ram_mb: DEFAULT_MAX_RAM_MB, select_in_explorer: true, windowed: false }
+        Self { max_ram_mb: DEFAULT_MAX_RAM_MB, select_in_explorer: true, windowed: false, fit: FitMode::Page }
     }
 }
 
@@ -58,6 +80,13 @@ impl Config {
                         cfg.windowed = v;
                     }
                 }
+                "fit" => {
+                    cfg.fit = match value {
+                        "width" => FitMode::Width,
+                        "height" => FitMode::Height,
+                        _ => FitMode::Page,
+                    }
+                }
                 _ => {}
             }
         }
@@ -73,8 +102,13 @@ impl Config {
              # À la fermeture, sélectionner la dernière image vue dans l'Explorateur.\n\
              select_in_explorer = {}\n\
              # Mode fenêtré (false = plein écran) : dernier mode choisi.\n\
-             windowed = {}\n",
-            self.max_ram_mb, self.select_in_explorer, self.windowed
+             windowed = {}\n\
+             # Ajustement : \"page\" (image entière), \"width\" (largeur), \"height\" (hauteur).\n\
+             fit = \"{}\"\n",
+            self.max_ram_mb,
+            self.select_in_explorer,
+            self.windowed,
+            self.fit.name()
         )
     }
 
@@ -103,7 +137,9 @@ mod tests {
         assert!(!Config::parse("select_in_explorer = false").select_in_explorer);
         assert!(!Config::parse("").windowed);
         assert!(Config::parse("windowed = true").windowed);
-        let c = Config { max_ram_mb: 3072, select_in_explorer: false, windowed: true };
+        assert_eq!(Config::parse("").fit, FitMode::Page);
+        assert_eq!(Config::parse("fit = \"width\"").fit, FitMode::Width);
+        let c = Config { max_ram_mb: 3072, select_in_explorer: false, windowed: true, fit: FitMode::Height };
         assert_eq!(Config::parse(&c.to_toml()), c);
         assert_eq!(Config::default().budgets(), (1 << 30, 1 << 30));
     }

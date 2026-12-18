@@ -73,6 +73,7 @@ pub enum UiAction {
     ToggleSpectrum,
     ToggleNegative,
     ToggleWindowed,
+    SetFit(crate::config::FitMode),
     CopyBasket,
     ClearBasket,
     SelectLut,
@@ -162,6 +163,8 @@ pub struct Info {
     pub negative: bool,
     /// Windowed mode (instead of full screen).
     pub windowed: bool,
+    /// Fit mode (whole page, width, height).
+    pub fit: crate::config::FitMode,
 }
 
 const PANEL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 170);
@@ -283,6 +286,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         let mut spectrum_clicked = false;
         let mut negative_clicked = false;
         let mut windowed_clicked = false;
+        let mut fit_clicked = None;
         let resp =
             egui::Area::new(Id::unique("context-menu")).fixed_pos(pos).order(Order::Foreground).show(ctx, |ui| {
                 Frame::menu(ui.style()).show(ui, |ui| {
@@ -306,6 +310,13 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                     if ui.checkbox(&mut windowed, "Windowed mode").changed() {
                         windowed_clicked = true;
                     }
+                    use crate::config::FitMode;
+                    for (mode, label) in [(FitMode::Width, "Fit width"), (FitMode::Height, "Fit height")] {
+                        let mut on = info.fit == mode;
+                        if ui.checkbox(&mut on, label).changed() {
+                            fit_clicked = Some(mode);
+                        }
+                    }
                     ui.separator();
                     pick(
                         ui,
@@ -328,6 +339,9 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         }
         if negative_clicked {
             actions.push(UiAction::ToggleNegative);
+        }
+        if let Some(mode) = fit_clicked {
+            actions.push(UiAction::SetFit(mode));
         }
         if windowed_clicked {
             actions.push(UiAction::ToggleWindowed);

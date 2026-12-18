@@ -38,6 +38,8 @@ const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_DIST: f64 = 4.0;
 /// Pixel scrolling (touchpads) equivalent to one wheel notch.
 const PIXELS_PER_NOTCH: f64 = 60.0;
+/// Comic archives: vertical scroll per wheel notch, as a fraction of the screen height.
+const WHEEL_SCROLL: f32 = 0.2;
 /// Windowed mode: size of the window before the first image is known.
 const DEFAULT_WINDOW: (u32, u32) = (1280, 800);
 /// Windowed mode: smallest client area when sized to a tiny image (the image sits centred in it).
@@ -147,6 +149,8 @@ struct Viewer {
     /// Queue of JPEG rotations to write (dedicated thread, created on first use): one write
     /// at a time, in keypress order.
     rotator: Option<std::sync::mpsc::Sender<(PathBuf, bool)>>,
+    /// The next new image shown starts at its bottom (scrolling up from the next page).
+    enter_from_bottom: bool,
     /// Windowed mode: size the window to the next new image shown (launch, mode switch,
     /// file handed over). Browsing the folder keeps the window as it is.
     fit_window_pending: bool,
@@ -164,6 +168,7 @@ impl Viewer {
         let mut app = App::new(args.image.clone().filter(|p| !cache::archive::is_archive(p)));
         app.basket = app::load_basket();
         app.no_upscale = config.windowed;
+        app.fit_mode = config.fit;
         Self {
             args,
             config,
@@ -188,6 +193,7 @@ impl Viewer {
             last_drag_move: None,
             rotator: None,
             fit_window_pending: false,
+            enter_from_bottom: false,
             show_deadline: None,
             opened_path: opened,
         }
@@ -249,7 +255,7 @@ impl Viewer {
                 }
                 // Another version of the same image (screen ↔ full resolution): keep zoom and position.
                 if !same_image {
-                    self.app.on_image_shown(w, h);
+                    self.app.on_image_shown(w, h, std::mem::take(&mut self.enter_from_bottom));
                     if self.fit_window_pending {
                         self.fit_window_pending = false;
                         self.fit_window_to_image();
@@ -273,6 +279,10 @@ impl Viewer {
                 self.displayed = Some((current, gpu));
                 self.redraw();
                 self.reveal_window();
+                // Fit width / height can enlarge beyond the screen version: ask for the full resolution.
+                if !same_image && self.app.fit_scale() > self.app.page_scale() * 1.001 {
+                    self.zoom(|_| {});
+                }
             }
             Status::Failed(error) => {
                 // Black screen rather than the previous image, so as not to mislead.
@@ -291,6 +301,7 @@ impl Viewer {
     }
 
     fn navigate(&mut self, delta: isize) {
+        self.enter_from_bottom = false;
         if let Some(p) = self.app.step(delta) {
             self.show(p);
         }
@@ -501,6 +512,51 @@ impl Viewer {
         cache::trace(format_args!("fenêtre visible"));
     }
 
+    /// Right-click menu: fit width / fit height (choosing the active one again goes back to
+    /// the whole page). Saved in config.toml.
+    fn set_fit(&mut self, mode: config::FitMode) {
+        let mode = if self.config.fit == mode { config::FitMode::Page } else { mode };
+        self.config.fit = mode;
+        self.zoom(|a| a.set_fit_mode(mode));
+        let config = self.config;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = config.save() {
+                let _ = proxy.send_event(LoaderEvent::Notice(format!("config.toml non enregistré : {e}")));
+            }
+        });
+        self.toast(match mode {
+            config::FitMode::Page => "Ajustement : image entière",
+            config::FitMode::Width => "Ajustement : largeur",
+            config::FitMode::Height => "Ajustement : hauteur",
+        });
+    }
+
+    /// Wheel. In a comic archive, a page taller than the screen scrolls first; the page turns
+    /// once its bottom (or top, going back) is reached. Elsewhere, the wheel turns the image.
+    fn on_wheel(&mut self, notches: f64) {
+        let down = notches < 0.0;
+        let in_archive = self.app.current_path.as_deref().is_some_and(cache::archive::is_virtual);
+        if in_archive {
+            let step = self.app.screen.1 as f32 * WHEEL_SCROLL;
+            if self.app.scroll_vertical(if down { step } else { -step }) {
+                self.redraw();
+                return;
+            }
+        }
+        if down {
+            self.navigate(1);
+        } else {
+            // Going back by scrolling up: the previous page appears at its bottom (set before
+            // showing it: a cached page is displayed at once).
+            self.enter_from_bottom = in_archive;
+            match self.app.step(-1) {
+                Some(p) => self.show(p),
+                None => self.enter_from_bottom = false,
+            }
+        }
+    }
+
     fn toggle_hud(&mut self) {
         self.ui.hud = !self.ui.hud;
         self.redraw();
@@ -560,7 +616,7 @@ impl Viewer {
         f(&mut self.app);
         // Beyond Fit mode the screen version is no longer enough: request the full resolution
         // (the screen version stays displayed, enlarged, until it arrives).
-        let need_full = self.app.scale() > self.app.fit_scale() * 1.001;
+        let need_full = self.app.scale() > self.app.page_scale() * 1.001;
         if let Some(cache) = &self.cache {
             let status = cache.set_need_full(need_full);
             self.apply_status(status);
@@ -586,6 +642,7 @@ impl Viewer {
             UiAction::ToggleSpectrum => self.toggle_spectrum(),
             UiAction::ToggleNegative => self.toggle_negative(),
             UiAction::ToggleWindowed => self.toggle_windowed(),
+            UiAction::SetFit(mode) => self.set_fit(mode),
             UiAction::ClearBasket => {
                 let n = self.app.basket.len();
                 self.app.basket.clear();
@@ -637,6 +694,7 @@ impl Viewer {
             UiAction::SaveSettings(mut new_config) => {
                 // The settings dialog does not show the window mode: keep the current one.
                 new_config.windowed = self.config.windowed;
+                new_config.fit = self.config.fit;
                 self.config = new_config;
                 let (fit, full) = self.config.budgets();
                 if let Some(cache) = &self.cache {
@@ -789,6 +847,7 @@ impl Viewer {
             spectrum: self.spectrum,
             negative: self.negative,
             windowed: self.config.windowed,
+            fit: self.config.fit,
         }
     }
 
@@ -1020,7 +1079,7 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
                     }
                 };
                 if notches != 0.0 {
-                    self.navigate(if notches > 0.0 { -1 } else { 1 });
+                    self.on_wheel(notches);
                 }
             }
             // Middle click: quit.
