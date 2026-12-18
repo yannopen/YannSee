@@ -1,6 +1,8 @@
 # CLAUDE.md — Architecture & Spécifications Techniques de YannSee
 
-> État au 2026-11-25 : phases 1 et 2 terminées et utilisées au quotidien (Windows 11).
+> État au 2026-12-18 : utilisée au quotidien (Windows 11). Depuis les phases 1-2 : mode fenêtré, BD `.cbr`/`.cbz`,
+> Fit width/height, défilement doux, réglages dans `%APPDATA%`, agrandissement IA facultatif (`upscale/`, §10).
+> Version `Cargo.toml` 0.3.0 (pas encore publiée : dernière release GitHub v0.2.0).
 > Dépôt public : https://github.com/yannopen/YannSee (`main`). Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
 
 ## 1. Vision & Philosophie du Projet
@@ -153,6 +155,7 @@ src/
 ├── config.rs            # config.toml (budget RAM, sélection dans l'Explorateur)
 ├── platform.rs          # Win32 : priorités de threads, instance unique, association des fichiers, Explorateur
 ├── ui.rs                # Surimpression egui : HUD, badge, menu clic droit, réglages, messages
+├── upscale.rs           # Agrandissement IA : chargement de la DLL à la demande, thread, envoi GPU
 ├── cache/
 │   ├── mod.rs           # Cache à deux niveaux, workers, priorités, scan du dossier, journal de diagnostic
 │   ├── decoder.rs       # Décodage multi-format (zune-jpeg, image, exr, rawler, qcms)
@@ -170,6 +173,11 @@ build.rs                 # Icône de l'exe (ressource Windows générée en Rust
 assets/icon.png          # Icône (fenêtre, barre des tâches, exe, fichiers associés)
 tools/bake_vlut.py       # Génération des .vlut depuis une config OCIO (Python, hors build)
 tools/probe_window.ps1   # Test : taille de la fenêtre d'une copie de l'exe (mode fenêtré)
+tools/fix_user_files.ps1 # À lancer dans le terminal de l'utilisateur : modèles / panier dans APPDATA, association
+tools/convert_esrgan.py  # .pth Real-ESRGAN → .ysm (+ référence PyTorch)
+tools/gen_conv_wgsl.py   # Génère upscale/src/conv.wgsl (convolution déroulée)
+upscale/                 # Crate yannsee-upscale → yannsee_upscale.dll (Real-ESRGAN en wgpu, Rust pur)
+models/                  # Poids IA (.pth officiels, .ysm convertis) — ignoré par git
 docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 ```
 **Données de l'utilisateur** (à ne jamais supprimer sans vérifier) : `config.toml`, `basket.txt`, `default.vlut`
