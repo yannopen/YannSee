@@ -15,6 +15,7 @@ mod config;
 mod platform;
 mod renderer;
 mod ui;
+mod upscale;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 use app::App;
 use cache::{ImageCache, LoaderEvent, Status};
-use config::Config;
+use config::{Config, UpscaleModel};
 use renderer::{GpuImage, Renderer};
 use ui::{CopyState, Overlay, UiAction, UiState};
 
@@ -153,6 +154,18 @@ struct Viewer {
     enter_from_bottom: bool,
     /// Smooth scrolling: time of the last animated frame.
     last_anim: Option<Instant>,
+    /// AI upscaling of comic pages beyond 100 %: thread (created on first use), upscaled pages
+    /// kept on the GPU (path, model, x4 texture), page being computed, pages refused.
+    upscaler: Option<upscale::Upscaler>,
+    upscaled: Vec<(PathBuf, UpscaleModel, Arc<GpuImage>)>,
+    upscale_wanted: Option<PathBuf>,
+    upscale_skipped: Vec<PathBuf>,
+    /// Which AI choices can be used (checked when the menu opens).
+    upscale_available: [bool; 3],
+    /// Texture of the current image from the cache, its full size, and the texture on screen
+    /// (the same, or its AI upscaled version).
+    base_image: Option<(Arc<GpuImage>, (u32, u32))>,
+    on_screen: Option<Arc<GpuImage>>,
     /// Windowed mode: size the window to the next new image shown (launch, mode switch,
     /// file handed over). Browsing the folder keeps the window as it is.
     fit_window_pending: bool,
@@ -197,6 +210,13 @@ impl Viewer {
             fit_window_pending: false,
             enter_from_bottom: false,
             last_anim: None,
+            upscaler: None,
+            upscaled: Vec::new(),
+            upscale_wanted: None,
+            upscale_skipped: Vec::new(),
+            upscale_available: [true, false, false],
+            base_image: None,
+            on_screen: None,
             show_deadline: None,
             opened_path: opened,
         }
@@ -256,6 +276,8 @@ impl Viewer {
                 if let Some(r) = &mut self.renderer {
                     r.set_image(gpu.clone(), shown.full_size);
                 }
+                self.base_image = Some((gpu.clone(), shown.full_size));
+                self.on_screen = Some(gpu.clone());
                 // Another version of the same image (screen ↔ full resolution): keep zoom and position.
                 if !same_image {
                     self.app.on_image_shown(w, h, std::mem::take(&mut self.enter_from_bottom));
@@ -286,6 +308,7 @@ impl Viewer {
                 if !same_image && self.app.fit_scale() > self.app.page_scale() * 1.001 {
                     self.zoom(|_| {});
                 }
+                self.update_upscale();
             }
             Status::Failed(error) => {
                 // Black screen rather than the previous image, so as not to mislead.
@@ -293,6 +316,8 @@ impl Viewer {
                     r.clear_image();
                 }
                 self.displayed = None;
+                self.base_image = None;
+                self.on_screen = None;
                 self.shown_meta = None;
                 self.sync_spectrum();
                 self.app.image_size = None;
@@ -320,6 +345,7 @@ impl Viewer {
         if ev.state != ElementState::Pressed {
             return;
         }
+        cache::trace(format_args!("touche {:?}{}", ev.logical_key, if ev.repeat { " (répétition)" } else { "" }));
         // Physical keys (numpad and shortcuts, independent of the keyboard layout).
         if let PhysicalKey::Code(code) = ev.physical_key {
             match code {
@@ -538,6 +564,7 @@ impl Viewer {
     /// Wheel. In a comic archive, a page taller than the screen scrolls first; the page turns
     /// once its bottom (or top, going back) is reached. Elsewhere, the wheel turns the image.
     fn on_wheel(&mut self, notches: f64) {
+        cache::trace(format_args!("molette {notches:+}"));
         let down = notches < 0.0;
         let in_archive = self.app.current_path.as_deref().is_some_and(cache::archive::is_virtual);
         if in_archive {
@@ -617,6 +644,89 @@ impl Viewer {
         self.show(path);
     }
 
+    /// Comic page shown beyond 100 % with AI upscaling on: the page to upscale.
+    fn upscale_target(&self) -> Option<PathBuf> {
+        if self.config.upscale == UpscaleModel::Off || self.app.scale() <= 1.0001 {
+            return None;
+        }
+        self.app.current_path.clone().filter(|p| cache::archive::is_virtual(p))
+    }
+
+    fn has_upscaled(&self, page: &PathBuf) -> Option<Arc<GpuImage>> {
+        self.upscaled.iter().find(|(p, m, _)| p == page && *m == self.config.upscale).map(|(_, _, g)| g.clone())
+    }
+
+    /// Asks for the AI version of the current page if needed, then shows the right texture.
+    fn update_upscale(&mut self) {
+        if let Some(page) = self.upscale_target()
+            && self.has_upscaled(&page).is_none()
+            && self.upscale_wanted.as_ref() != Some(&page)
+            && !self.upscale_skipped.contains(&page)
+            && let Some(r) = &self.renderer
+        {
+            let up = self
+                .upscaler
+                .get_or_insert_with(|| upscale::Upscaler::new(self.proxy.clone(), r.uploader(), r.max_texture_dim()));
+            up.request(page.clone(), self.config.upscale);
+            cache::trace(format_args!("IA demandée : {}", page.display()));
+            self.upscale_wanted = Some(page);
+        }
+        self.choose_texture();
+    }
+
+    /// Shows the AI version of the current page when it applies and is ready, otherwise the
+    /// texture from the cache.
+    fn choose_texture(&mut self) {
+        let Some((base, full)) = self.base_image.clone() else { return };
+        let want = self.upscale_target().and_then(|p| self.has_upscaled(&p)).unwrap_or(base);
+        if self.on_screen.as_ref().is_some_and(|g| Arc::ptr_eq(g, &want)) {
+            return;
+        }
+        if let Some(r) = &mut self.renderer {
+            r.set_image(want.clone(), full);
+        }
+        self.on_screen = Some(want);
+        self.redraw();
+    }
+
+    /// AI upscaling state for the HUD.
+    fn upscale_state(&self) -> Option<String> {
+        let name = match self.config.upscale {
+            UpscaleModel::Off => return None,
+            UpscaleModel::General => "General x4v3",
+            UpscaleModel::Anime => "Anime 6B",
+        };
+        let page = self.app.current_path.as_ref().filter(|p| cache::archive::is_virtual(p));
+        let state = match page {
+            None => "BD uniquement",
+            Some(_) if self.app.scale() <= 1.0001 => "au-delà de 100 %",
+            Some(p) if self.has_upscaled(p).is_some() => "affichée",
+            Some(p) if self.upscale_skipped.contains(p) => "pas pour cette page",
+            Some(_) => "calcul en cours…",
+        };
+        Some(format!("{name} — {state}"))
+    }
+
+    /// Right-click menu: AI upscaling choice, saved in config.toml.
+    fn set_upscale(&mut self, model: UpscaleModel) {
+        self.config.upscale = model;
+        self.upscale_wanted = None;
+        self.upscale_skipped.clear();
+        let config = self.config;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = config.save() {
+                let _ = proxy.send_event(LoaderEvent::Notice(format!("config.toml non enregistré : {e}")));
+            }
+        });
+        self.toast(match model {
+            UpscaleModel::Off => "Agrandissement IA désactivé",
+            UpscaleModel::General => "Agrandissement IA : General x4v3 (BD, au-delà de 100 %)",
+            UpscaleModel::Anime => "Agrandissement IA : Anime 6B (BD, au-delà de 100 %)",
+        });
+        self.update_upscale();
+    }
+
     fn zoom(&mut self, f: impl FnOnce(&mut App)) {
         f(&mut self.app);
         // Beyond Fit mode the screen version is no longer enough: request the full resolution
@@ -626,6 +736,7 @@ impl Viewer {
             let status = cache.set_need_full(need_full);
             self.apply_status(status);
         }
+        self.update_upscale();
         self.redraw();
     }
 
@@ -634,6 +745,8 @@ impl Viewer {
             return;
         }
         self.ensure_overlay();
+        self.upscale_available =
+            [UpscaleModel::Off, UpscaleModel::General, UpscaleModel::Anime].map(upscale::available);
         let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
         let pos = egui::pos2((self.cursor.x / scale) as f32, (self.cursor.y / scale) as f32);
         self.ui.menu_at = Some(pos);
@@ -648,6 +761,7 @@ impl Viewer {
             UiAction::ToggleNegative => self.toggle_negative(),
             UiAction::ToggleWindowed => self.toggle_windowed(),
             UiAction::SetFit(mode) => self.set_fit(mode),
+            UiAction::SetUpscale(model) => self.set_upscale(model),
             UiAction::ClearBasket => {
                 let n = self.app.basket.len();
                 self.app.basket.clear();
@@ -700,6 +814,7 @@ impl Viewer {
                 // The settings dialog does not show the window mode: keep the current one.
                 new_config.windowed = self.config.windowed;
                 new_config.fit = self.config.fit;
+                new_config.upscale = self.config.upscale;
                 self.config = new_config;
                 let (fit, full) = self.config.budgets();
                 if let Some(cache) = &self.cache {
@@ -807,6 +922,39 @@ impl Viewer {
                 }
             }
             LoaderEvent::Notice(msg) => self.toast(msg),
+            LoaderEvent::Upscaled { path, model, gpu } => {
+                if self.upscale_wanted.as_ref() == Some(&path) {
+                    self.upscale_wanted = None;
+                }
+                // Keep the 3 most recent pages (an x4 page takes ~100 MB of video memory).
+                self.upscaled.retain(|(p, m, _)| !(*p == path && *m == model));
+                self.upscaled.push((path.clone(), model, gpu));
+                if self.upscaled.len() > 3 {
+                    self.upscaled.remove(0);
+                }
+                self.choose_texture();
+                // Current page ready: prepare the next one.
+                if self.app.current_path.as_ref() == Some(&path)
+                    && self.upscale_target().is_some()
+                    && let Some(next) = self.app.index.and_then(|i| self.app.files.get(i + 1)).cloned()
+                    && cache::archive::is_virtual(&next)
+                    && self.has_upscaled(&next).is_none()
+                    && !self.upscale_skipped.contains(&next)
+                    && let Some(up) = &self.upscaler
+                {
+                    up.request(next, self.config.upscale);
+                }
+                self.redraw();
+            }
+            LoaderEvent::UpscaleSkipped { path, reason } => {
+                if self.upscale_wanted.as_ref() == Some(&path) {
+                    self.upscale_wanted = None;
+                }
+                if self.app.current_path.as_ref() == Some(&path) {
+                    self.toast(reason);
+                }
+                self.upscale_skipped.push(path);
+            }
             LoaderEvent::Rotated { path, cw } => {
                 cache::trace(format_args!(
                     "rotation enregistrée : {} ({})",
@@ -853,6 +1001,9 @@ impl Viewer {
             negative: self.negative,
             windowed: self.config.windowed,
             fit: self.config.fit,
+            upscale: self.config.upscale,
+            upscale_available: self.upscale_available,
+            upscale_state: self.upscale_state(),
         }
     }
 
@@ -1077,6 +1228,7 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
                     r.resize(size.width, size.height);
                 }
                 self.app.set_screen(size.width, size.height);
+                self.update_upscale();
                 self.redraw();
             }
             WindowEvent::RedrawRequested => self.render(),

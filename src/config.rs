@@ -32,6 +32,27 @@ impl FitMode {
     }
 }
 
+/// AI upscaling of comic pages beyond 100 % (optional module), and its model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpscaleModel {
+    #[default]
+    Off,
+    /// realesr-general-x4v3: sharp lines, colours kept (~1.3 s per page).
+    General,
+    /// Real-ESRGAN Anime 6B: very sharp, flat "anime" colours (~5 s per page).
+    Anime,
+}
+
+impl UpscaleModel {
+    fn name(self) -> &'static str {
+        match self {
+            UpscaleModel::Off => "off",
+            UpscaleModel::General => "general",
+            UpscaleModel::Anime => "anime",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Total budget of the decoded image cache (half screen versions, half full resolution).
@@ -42,11 +63,19 @@ pub struct Config {
     pub windowed: bool,
     /// Fit mode chosen in the right-click menu (kept between launches).
     pub fit: FitMode,
+    /// AI upscaling of comic pages beyond 100 %.
+    pub upscale: UpscaleModel,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { max_ram_mb: DEFAULT_MAX_RAM_MB, select_in_explorer: true, windowed: false, fit: FitMode::Page }
+        Self {
+            max_ram_mb: DEFAULT_MAX_RAM_MB,
+            select_in_explorer: true,
+            windowed: false,
+            fit: FitMode::Page,
+            upscale: UpscaleModel::Off,
+        }
     }
 }
 
@@ -87,6 +116,13 @@ impl Config {
                         _ => FitMode::Page,
                     }
                 }
+                "upscale" => {
+                    cfg.upscale = match value {
+                        "general" => UpscaleModel::General,
+                        "anime" => UpscaleModel::Anime,
+                        _ => UpscaleModel::Off,
+                    }
+                }
                 _ => {}
             }
         }
@@ -104,11 +140,14 @@ impl Config {
              # Mode fenêtré (false = plein écran) : dernier mode choisi.\n\
              windowed = {}\n\
              # Ajustement : \"page\" (image entière), \"width\" (largeur), \"height\" (hauteur).\n\
-             fit = \"{}\"\n",
+             fit = \"{}\"\n\
+             # Agrandissement IA des BD au-delà de 100 % : \"off\", \"general\" ou \"anime\".\n\
+             upscale = \"{}\"\n",
             self.max_ram_mb,
             self.select_in_explorer,
             self.windowed,
-            self.fit.name()
+            self.fit.name(),
+            self.upscale.name()
         )
     }
 
@@ -139,7 +178,14 @@ mod tests {
         assert!(Config::parse("windowed = true").windowed);
         assert_eq!(Config::parse("").fit, FitMode::Page);
         assert_eq!(Config::parse("fit = \"width\"").fit, FitMode::Width);
-        let c = Config { max_ram_mb: 3072, select_in_explorer: false, windowed: true, fit: FitMode::Height };
+        let c = Config {
+            max_ram_mb: 3072,
+            select_in_explorer: false,
+            windowed: true,
+            fit: FitMode::Height,
+            upscale: UpscaleModel::Anime,
+        };
+        assert_eq!(Config::parse("").upscale, UpscaleModel::Off);
         assert_eq!(Config::parse(&c.to_toml()), c);
         assert_eq!(Config::default().budgets(), (1 << 30, 1 << 30));
     }

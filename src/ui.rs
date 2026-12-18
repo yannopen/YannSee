@@ -74,6 +74,7 @@ pub enum UiAction {
     ToggleNegative,
     ToggleWindowed,
     SetFit(crate::config::FitMode),
+    SetUpscale(crate::config::UpscaleModel),
     CopyBasket,
     ClearBasket,
     SelectLut,
@@ -165,6 +166,10 @@ pub struct Info {
     pub windowed: bool,
     /// Fit mode (whole page, width, height).
     pub fit: crate::config::FitMode,
+    /// AI upscaling choice, which choices can be used (module files present), and its state.
+    pub upscale: crate::config::UpscaleModel,
+    pub upscale_available: [bool; 3],
+    pub upscale_state: Option<String>,
 }
 
 const PANEL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 170);
@@ -212,6 +217,9 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         (None, _) => "aucune".into(),
                     };
                     line(ui, "LUT", lut);
+                    if let Some(state) = &info.upscale_state {
+                        line(ui, "IA", state.clone());
+                    }
                     if let Some((lo, hi)) = info.mono {
                         let mode = if info.spectrum { "spectre (S)" } else { "noir et blanc (S : spectre)" };
                         line(ui, "Canal", format!("monocanal, valeurs {lo:.4} → {hi:.4} · {mode}"));
@@ -287,6 +295,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         let mut negative_clicked = false;
         let mut windowed_clicked = false;
         let mut fit_clicked = None;
+        let mut upscale_clicked = None;
         let resp =
             egui::Area::new(Id::unique("context-menu")).fixed_pos(pos).order(Order::Foreground).show(ctx, |ui| {
                 Frame::menu(ui.style()).show(ui, |ui| {
@@ -318,6 +327,24 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         }
                     }
                     ui.separator();
+                    ui.label(RichText::new("AI upscale (comics, > 100 %)").color(DIM));
+                    use crate::config::UpscaleModel;
+                    let choices = [
+                        (UpscaleModel::Off, "Off"),
+                        (UpscaleModel::General, "General x4v3"),
+                        (UpscaleModel::Anime, "Anime 6B"),
+                    ];
+                    for (i, (model, label)) in choices.into_iter().enumerate() {
+                        let radio = egui::RadioButton::new(info.upscale == model, label);
+                        if ui
+                            .add_enabled(info.upscale_available[i], radio)
+                            .on_disabled_hover_text("yannsee_upscale.dll ou fichier du modèle absent")
+                            .clicked()
+                        {
+                            upscale_clicked = Some(model);
+                        }
+                    }
+                    ui.separator();
                     pick(
                         ui,
                         n > 0 && st.copy.is_none(),
@@ -339,6 +366,9 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         }
         if negative_clicked {
             actions.push(UiAction::ToggleNegative);
+        }
+        if let Some(model) = upscale_clicked {
+            actions.push(UiAction::SetUpscale(model));
         }
         if let Some(mode) = fit_clicked {
             actions.push(UiAction::SetFit(mode));

@@ -192,7 +192,8 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   (`YANNSEE_ROTATE_FILE=<copie d'un JPEG>`), `archive_probe` (`YANNSEE_ARCHIVES=<dossier>` : décode toutes les pages
   de chaque `.cbr` / `.cbz`, CRC vérifié, lecture seule ; 2026-12-18 : les 5 tomes Antares du NAS, 280 pages, dont un
   RAR solide et des pages filtrées, tous corrects).
-* **Journal** : `YANNSEE_TRACE=<fichier>` → horodatage du démarrage, de l'init GPU, de chaque lecture / décodage /
+* **Journal** : `YANNSEE_TRACE=<fichier>` → horodatage du démarrage, de l'init GPU, des touches et crans de molette,
+  de l'agrandissement IA, de chaque lecture / décodage /
   réduction / upload, des navigations, des rendus lents et des mouvements souris reçus en retard pendant un pan.
 * `yannsee.exe --register` / `--unregister` : association des 37 extensions (dont `.cbr`, `.cbz`) (HKCU, sans droits admin) ; l'utilisateur
   confirme ensuite une fois via « Ouvrir avec » (Windows interdit l'auto-désignation).
@@ -229,9 +230,20 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   une page se décode après toutes les précédentes (lecture dans l'ordre fluide, `Fin` ≈ 1 s pour 150 Mo) ; les pages
   décodées au passage (≤ 256 Mo) sont gardées hors du budget du cache. RAR5 non pris en charge.
 
-## 10. Module facultatif d'agrandissement IA (`upscale/`, prototype du 2026-12-18)
+## 10. Module facultatif d'agrandissement IA (`upscale/`, 2026-12-18)
 * **But** : dans une BD, au-delà de 100 %, remplacer l'agrandissement au plus proche par **Real-ESRGAN Anime 6B**
-  (RRDBNet x4, 6 blocs, 4,47 M paramètres). Option à activer (pas encore branchée dans YannSee).
+  (RRDBNet x4, 6 blocs, 4,47 M paramètres) ou **realesr-general-x4v3**, au choix.
+* **Dans YannSee** (`src/upscale.rs`) : menu clic droit *AI upscale (comics, > 100 %)* : *Off* / *General x4v3* /
+  *Anime 6B* (`config.toml` : `upscale = "off" | "general" | "anime"`), choix grisés si la DLL ou le modèle manque.
+  Ne s'applique qu'à une page de BD affichée au-delà de 100 %. Un thread à part (créé au premier usage) charge la DLL
+  (`LoadLibraryW`, vérifie `ys_upscale_abi_version`), crée le moteur du modèle choisi, relit et décode la page
+  lui-même, l'agrandit x4 et l'envoie au GPU comme une texture normale (`LoaderEvent::Upscaled`) ; main.rs affiche
+  la page du cache puis la remplace (`choose_texture`), et prépare ensuite la page suivante. 3 pages x4 gardées
+  (~100 Mo de VRAM chacune). Refus (message) : image HDR, sortie > 80 Mpx ou > texture max. Ligne « IA » du HUD.
+  Fichiers : `yannsee_upscale.dll` à côté de l'exe ; modèles `general_x4v3.ysm`, `anime6b.ysm` dans `models\` à côté
+  de l'exe ou dans `%APPDATA%\YannSee\models` (copiés là sur ce PC le 2026-12-18). Mesuré dans l'appli (Antares T01) :
+  DLL 1-46 ms, moteur General 0,2-0,7 s, page 1,2 s, page 1 affichée en IA ~2 s après le lancement.
+  Pour une release : joindre la DLL et les modèles, et mentionner Real-ESRGAN (BSD-3) dans `NOTICE`.
 * **Architecture** : crate `yannsee-upscale` du workspace → `yannsee_upscale.dll` (Rust pur, wgpu compute), chargée par
   `LoadLibrary` seulement à l'activation : rien au démarrage, exe inchangé. Interface C : `ys_upscale_abi_version`,
   `ys_upscale_create(chemin .ysm)`, `ys_upscale_run(RGBA8 → RGBA8 x4)`, `ys_upscale_destroy`. La DLL ouvre son propre
@@ -252,8 +264,7 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   1,2 M paramètres, BSD-3, 4,9 Mo → `models/general_x4v3.ysm`). La DLL reconnaît la famille aux noms des poids
   (`Arch::Rrdb` / `Arch::Srvgg`, `FLAG_PRELU`). **1,27 s par page** (PyTorch 0,61 s fp32), écart max 2,5e-6 avec PyTorch.
   Rendu : traits nets, couleurs moins aplaties qu'Anime 6B, meilleur compromis pour les BD aquarellées.
-* **Pistes** : f16 (`SHADER_F16`, ~2x), intégration (option clic droit, calcul en arrière-plan de la page courante
-  puis suivante, résultat dans le cache), NOTICE (Real-ESRGAN BSD-3) si le modèle est distribué.
+* **Pistes** : f16 (`SHADER_F16`, ~2x), variante `realesr-general-wdn-x4v3` (moins débruitée, garde le grain).
 
 ## 11. Backlog (demandes à faire)
 * `Entrée` : bascule plein écran ↔ fenêtré (même action que le menu clic droit *Windowed mode*) — demandé le 2026-12-09.

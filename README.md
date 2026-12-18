@@ -49,6 +49,10 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 
 * **BD** (`.cbr`, `.cbz`) : l'archive s'ouvre sur sa première page. La molette fait défiler une page plus haute que
   l'écran, puis passe à la suivante en bas (à la précédente en haut) ; les flèches tournent les pages.
+* **Agrandissement IA des BD** (clic droit → *AI upscale*, facultatif) : au-delà de 100 %, une page de BD est
+  agrandie par Real-ESRGAN (*General x4v3* : traits nets, couleurs gardées, ~1,3 s par page ; *Anime 6B* : encore plus
+  net mais couleurs en aplats, ~5 s) sur la carte graphique. La page normale s'affiche d'abord, la version IA la
+  remplace dès qu'elle est prête. Demande `yannsee_upscale.dll` à côté de l'exe et les modèles dans `models\`.
 * **Fit width / Fit height** (clic droit) : ajuster la largeur ou la hauteur de l'image à l'écran (gardé au
   lancement suivant) ; idéal en BD avec *Fit width*. Les
   `.cbr` au format RAR5 (WinRAR 5 et plus) ne sont pas encore pris en charge.

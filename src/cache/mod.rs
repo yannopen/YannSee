@@ -89,6 +89,17 @@ pub enum LoaderEvent {
         path: PathBuf,
         cw: bool,
     },
+    /// AI upscaling: a page is ready on the GPU (x4).
+    Upscaled {
+        path: PathBuf,
+        model: crate::config::UpscaleModel,
+        gpu: Arc<GpuImage>,
+    },
+    /// AI upscaling refused for this page (too large, HDR, error).
+    UpscaleSkipped {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 /// Image ready for the screen.
