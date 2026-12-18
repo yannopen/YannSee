@@ -1,4 +1,5 @@
-//! Persistent settings: `config.toml` next to the executable.
+//! Persistent settings: `config.toml` in `%APPDATA%\\YannSee` (see `platform::user_data_dir`);
+//! read from next to the executable when only an old copy exists there.
 //!
 //! Deliberately minimal format (one key per line), read without a dependency:
 //! ```toml
@@ -6,8 +7,6 @@
 //! select_in_explorer = true
 //! windowed = false
 //! ```
-
-use std::path::PathBuf;
 
 pub const DEFAULT_MAX_RAM_MB: u32 = 2048;
 pub const MIN_RAM_MB: u32 = 256;
@@ -30,14 +29,11 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn path() -> Option<PathBuf> {
-        Some(std::env::current_exe().ok()?.parent()?.join("config.toml"))
-    }
+    pub const FILE: &str = "config.toml";
 
     /// Reads `config.toml`; defaults if missing or invalid.
     pub fn load() -> Self {
-        let text = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        Self::parse(&text)
+        Self::parse(&crate::platform::read_user_file(Self::FILE).unwrap_or_default())
     }
 
     pub fn parse(text: &str) -> Self {
@@ -83,8 +79,7 @@ impl Config {
     }
 
     pub fn save(self) -> std::io::Result<()> {
-        let path = Self::path().ok_or_else(|| std::io::Error::other("dossier de l'exécutable introuvable"))?;
-        std::fs::write(path, self.to_toml())
+        crate::platform::write_user_file(Self::FILE, &self.to_toml()).map(|_| ())
     }
 
     /// Budgets (screen versions, full resolution) in bytes.

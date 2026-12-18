@@ -301,3 +301,90 @@ pub fn work_area(hwnd: isize) -> Option<(i32, i32, u32, u32)> {
     let r = info.rcWork;
     Some((r.left, r.top, (r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32))
 }
+
+// --- Per-user data folder --------------------------------------------------------------
+
+/// Per-user settings folder recommended by Windows: `%APPDATA%\YannSee`
+/// (`FOLDERID_RoamingAppData`). Independent of where the executable is, so settings survive
+/// an exe run from a zip, from Program Files or from several copies.
+/// Tests and diagnostics can point it elsewhere with the `YANNSEE_DATA_DIR` environment variable.
+pub fn user_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("YANNSEE_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath};
+
+    let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, std::ptr::null_mut(), &mut raw) };
+    let base = if hr >= 0 && !raw.is_null() {
+        let len = (0..).take_while(|&i| unsafe { *raw.add(i) } != 0).count();
+        let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+        Some(PathBuf::from(s))
+    } else {
+        None
+    };
+    unsafe { CoTaskMemFree(raw as *const _) };
+    let base = base.or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
+    Some(base.join("YannSee"))
+}
+
+/// A settings file in the per-user folder.
+pub fn user_file(name: &str) -> Option<PathBuf> {
+    Some(user_data_dir()?.join(name))
+}
+
+/// Where versions up to 0.2.0 kept the same file: next to the executable (read only, as a
+/// fallback, so nothing is lost when upgrading).
+pub fn legacy_file(name: &str) -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(name))
+}
+
+/// Reads a settings file: the per-user copy, or else the old copy next to the executable.
+pub fn read_user_file(name: &str) -> Option<String> {
+    read_first([user_file(name), legacy_file(name)])
+}
+
+/// First readable file among `candidates`.
+pub fn read_first(candidates: impl IntoIterator<Item = Option<PathBuf>>) -> Option<String> {
+    candidates.into_iter().flatten().find_map(|p| std::fs::read_to_string(p).ok())
+}
+
+/// Writes a settings file into the per-user folder (created if needed). Atomic: temporary
+/// file then rename, so the file is never left half written.
+pub fn write_user_file(name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let dir = user_data_dir().ok_or_else(|| std::io::Error::other("dossier %APPDATA% introuvable"))?;
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_data_dir_is_in_appdata() {
+        if std::env::var_os("YANNSEE_DATA_DIR").is_some() {
+            return;
+        }
+        let dir = user_data_dir().expect("APPDATA");
+        assert!(dir.ends_with("YannSee"));
+        assert!(dir.parent().is_some_and(|p| p.ends_with("Roaming")), "{dir:?}");
+    }
+
+    #[test]
+    fn read_first_falls_back_to_legacy() {
+        let dir = std::env::temp_dir().join(format!("yannsee_rf_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, old) = (dir.join("new.txt"), dir.join("old.txt"));
+        std::fs::write(&old, "old").unwrap();
+        assert_eq!(read_first([Some(new.clone()), Some(old.clone())]).as_deref(), Some("old"));
+        std::fs::write(&new, "new").unwrap();
+        assert_eq!(read_first([Some(new), Some(old)]).as_deref(), Some("new"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

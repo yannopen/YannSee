@@ -72,8 +72,12 @@ fn exe_dir() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
+/// `default.vlut`: in `%APPDATA%\\YannSee` first, else next to the executable.
 fn default_lut_path() -> Option<PathBuf> {
-    Some(exe_dir()?.join("default.vlut"))
+    [platform::user_file("default.vlut"), exe_dir().map(|d| d.join("default.vlut"))]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
 }
 
 fn file_name(p: &std::path::Path) -> String {

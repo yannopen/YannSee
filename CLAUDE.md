@@ -43,7 +43,7 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
   * `Alt + ←` / `Alt + →` (**JPEG uniquement**) : rotation anti-horaire / horaire **sans perte** — seule la balise
     d'orientation EXIF du fichier est réécrite (2 octets en place ; EXIF complété si absent).
 * **Basket (panier) :** `Ctrl + B` ajoute / retire l'image courante. Badge doré « Basket · N » en haut à droite quand
-  l'image y est. **Persistant** entre les sessions (`basket.txt` à côté de l'exe).
+  l'image y est. **Persistant** entre les sessions (`basket.txt` dans `%APPDATA%\YannSee`).
 * **Clic droit :** menu contextuel (egui) : *Add/Remove image to Basket*, *Copy Basket to Folder…* (sélecteur natif
   `rfd`, copie en arrière-plan, jamais d'écrasement : suffixe « (2) »), *Clear Basket*, *Select Color LUT (.vlut)…*,
   *Disable LUT*, *Settings (Max RAM Cache)…* (budget RAM, sélection dans l'Explorateur, association des fichiers).
@@ -125,7 +125,7 @@ Tout dans le fragment shader (`shader.wgsl`) : changement de LUT instantané.
   (`decoder::spectrum_range`) calculée une fois par image au décodage et gardée dans le cache (`Tier::range`).
 * **LUT `.vlut`** (`VLUT_SPEC.md`) : appliquée **seulement aux images linéaires** (EXR, HDR, RAW) — shaper 1D puis LUT 3D
   trilinéaire ; sortie display-referred re-linéarisée pour la surface sRGB. Sans LUT : écrêtage `[0, 1]`.
-  Chargement : `--lut fichier.vlut`, `default.vlut` à côté de l'exe, ou menu clic droit.
+  Chargement : `--lut fichier.vlut`, `default.vlut` (dans `%APPDATA%\YannSee` ou à côté de l'exe), ou menu clic droit.
 
 ---
 
@@ -154,8 +154,11 @@ tools/bake_vlut.py       # Génération des .vlut depuis une config OCIO (Python
 tools/probe_window.ps1   # Test : taille de la fenêtre d'une copie de l'exe (mode fenêtré)
 docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 ```
-**Fichiers à côté de l'exe** (données de l'utilisateur, à ne jamais supprimer sans vérifier) : `config.toml`,
-`basket.txt`, `default.vlut` (facultatif).
+**Données de l'utilisateur** (à ne jamais supprimer sans vérifier) : `config.toml`, `basket.txt`, `default.vlut`
+(facultatif), dans **`%APPDATA%\YannSee`** depuis la v0.2.1 (`platform::user_data_dir`, `FOLDERID_RoamingAppData`).
+Lecture : copie de `%APPDATA%\YannSee`, sinon ancienne copie à côté de l'exe (≤ v0.2.0, jamais effacée) ; écriture
+toujours dans `%APPDATA%\YannSee` (atomique). Variable `YANNSEE_DATA_DIR` : autre dossier, pour les tests (avec une
+copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
 
 ---
 
@@ -176,14 +179,15 @@ docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 
 ## 8. Règles de travail
 * L'utilisateur utilise `target\release\yannsee.exe` entre les sessions de travail : ne pas fermer son instance
-  (« Access is denied » au build = l'appli est ouverte), ne pas toucher à `basket.txt` / `config.toml`.
+  (« Access is denied » au build = l'appli est ouverte), ne pas toucher à `basket.txt` / `config.toml`
+  (dans `%APPDATA%\YannSee`, ou encore à côté de l'exe tant que l'appli n'a rien réenregistré).
   Tester avec une **copie de l'exe** dans un dossier temporaire et des **copies** d'images.
 * Pas d'envoi de touches / clics simulés quand l'utilisateur travaille sur le PC.
 * Après un changement notable : mettre à jour ce fichier, `README.md`, et `C:\proj\INDEX.md`.
 * **Licence** : Apache-2.0 (`LICENSE`) ; `NOTICE` liste ce qui a d'autres termes (rawler LGPL-2.1, polices egui,
   données Unicode). À mettre à jour si une dépendance non permissive est ajoutée.
 * **Publier une version** : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, ~8 Mo) joint à une release GitHub
-  (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré). L'exe n'est jamais committé dans le dépôt.
+  (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.2.1 le 2026-12-18 : réglages dans `%APPDATA%`). L'exe n'est jamais committé dans le dépôt.
 * Dépôt **public** : ne jamais committer de données personnelles (chemins du NAS, `basket.txt`, `config.toml`,
   images de l'utilisateur). Commits signés `yannopen <yannopen@users.noreply.github.com>` (config locale du dépôt).
 

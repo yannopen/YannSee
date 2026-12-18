@@ -178,31 +178,26 @@ impl App {
     }
 }
 
-/// Persistent Basket file: `basket.txt` next to the executable (one path per line).
-pub fn basket_file() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("basket.txt"))
-}
+/// Persistent Basket file: `basket.txt` in `%APPDATA%\\YannSee` (one path per line).
+const BASKET_FILE: &str = "basket.txt";
 
 pub fn parse_basket(text: &str) -> HashSet<PathBuf> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect()
 }
 
 pub fn load_basket() -> HashSet<PathBuf> {
-    basket_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_basket(&t)).unwrap_or_default()
+    crate::platform::read_user_file(BASKET_FILE).map(|t| parse_basket(&t)).unwrap_or_default()
 }
 
 /// Writes the Basket (call off the UI thread). Atomic write: temporary file
 /// then rename, so the basket is never lost.
 pub fn save_basket(paths: &[PathBuf]) -> std::io::Result<()> {
-    let file = basket_file().ok_or_else(|| std::io::Error::other("dossier de l'exécutable introuvable"))?;
     let mut text = String::new();
     for p in paths {
         text.push_str(&p.to_string_lossy());
         text.push('\n');
     }
-    let tmp = file.with_extension("txt.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, file)
+    crate::platform::write_user_file(BASKET_FILE, &text).map(|_| ())
 }
 
 /// Free destination for `name` in `dir`: `name.ext`, else `name (2).ext`, `name (3).ext`…

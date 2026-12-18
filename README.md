@@ -61,13 +61,17 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
   sans jamais écraser (suffixe « (2) »).
 * **À la fermeture**, la dernière image vue est sélectionnée dans l'Explorateur (désactivable dans les réglages).
 
-## Fichiers à côté de l'exécutable
+## Vos réglages
+
+Rangés dans le dossier de profil Windows **`%APPDATA%\YannSee`** (quel que soit l'endroit où est `yannsee.exe`).
+Une ancienne version les gardait à côté de l'exe : ils y sont encore lus tant qu'il n'y en a pas de copie dans
+`%APPDATA%\YannSee` (rien n'est perdu à la mise à jour).
 
 | Fichier | Rôle |
 |---|---|
 | `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`) |
 | `basket.txt` | Contenu du Basket (un chemin par ligne) |
-| `default.vlut` | LUT chargée au démarrage (facultatif) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |
+| `default.vlut` | LUT chargée au démarrage (facultatif, aussi accepté à côté de l'exe) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |
 
 ## Pour aller plus loin
 
