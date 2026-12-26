@@ -13,6 +13,7 @@ mod cache;
 mod color;
 mod config;
 mod history;
+mod keys;
 mod platform;
 mod renderer;
 mod ui;
@@ -26,18 +27,22 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 use app::App;
 use cache::{ImageCache, LoaderEvent, Status};
 use config::{Config, UpscaleModel};
+use keys::{Action, Chord, Keymap};
 use renderer::{GpuImage, Renderer};
 use ui::{CopyState, Overlay, ResumePrompt, UiAction, UiState};
 
 /// Double-click delay and tolerance (Windows defaults).
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_DIST: f64 = 4.0;
+/// Exposure change per key press, and limit (stops).
+const EXPOSURE_STEP: f32 = 0.5;
+const MAX_EXPOSURE: f32 = 20.0;
 /// Pixel scrolling (touchpads) equivalent to one wheel notch.
 const PIXELS_PER_NOTCH: f64 = 60.0;
 /// Comic archives: vertical scroll per wheel notch, as a fraction of the screen height.
@@ -139,6 +144,10 @@ struct Viewer {
     spectrum: bool,
     /// Negative mode requested (I key), applied before the spectrum mode.
     negative: bool,
+    /// Exposure of linear images (stops).
+    exposure: f32,
+    /// Keyboard shortcuts (shortcuts.txt).
+    keys: Arc<Keymap>,
     ui: UiState,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
@@ -202,6 +211,8 @@ impl Viewer {
             overlay_drawn: false,
             spectrum: false,
             negative: false,
+            exposure: 0.0,
+            keys: Arc::new(Keymap::load()),
             ui: UiState::default(),
             modifiers: ModifiersState::empty(),
             cursor: PhysicalPosition::new(0.0, 0.0),
@@ -392,46 +403,55 @@ impl Viewer {
             return;
         }
         cache::trace(format_args!("touche {:?}{}", ev.logical_key, if ev.repeat { " (répétition)" } else { "" }));
-        // Physical keys (numpad and shortcuts, independent of the keyboard layout).
-        if let PhysicalKey::Code(code) = ev.physical_key {
-            match code {
-                KeyCode::NumpadAdd => return self.zoom(|a| a.zoom_by(app::ZOOM_STEP)),
-                KeyCode::NumpadSubtract => return self.zoom(|a| a.zoom_by(1.0 / app::ZOOM_STEP)),
-                KeyCode::NumpadDivide => return self.zoom(App::zoom_actual),
-                KeyCode::NumpadMultiply => return self.zoom(App::zoom_fit),
-                // Enter (main keyboard or numpad): full screen <-> windowed, like the menu entry.
-                KeyCode::Enter | KeyCode::NumpadEnter if !ev.repeat => return self.toggle_windowed(),
-                KeyCode::KeyB if self.modifiers.control_key() => return self.toggle_basket(),
-                KeyCode::ArrowLeft if self.modifiers.alt_key() => return self.rotate_jpeg(false),
-                KeyCode::ArrowRight if self.modifiers.alt_key() => return self.rotate_jpeg(true),
-                _ => {}
+        // Settings waiting for a new shortcut: the key press is the answer, not a command.
+        if let Some((action, slot)) = self.ui.capture {
+            if ev.logical_key == Key::Named(NamedKey::Escape) && action != Action::Quit {
+                self.ui.capture = None;
+            } else if let Some(chord) = Chord::from_event(ev, self.modifiers) {
+                self.ui.capture = None;
+                self.ui.assign_key(action, slot, chord);
             }
+            return self.redraw();
         }
-        match &ev.logical_key {
-            Key::Named(NamedKey::Escape) => {
-                // Escape first closes the menu / settings, otherwise quits.
-                if self.ui.close_popups() {
-                    self.redraw();
-                } else {
-                    event_loop.exit();
-                }
-            }
-            Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => self.navigate(1),
-            Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => self.navigate(-1),
-            Key::Named(NamedKey::Home) => self.go_to(0),
-            Key::Named(NamedKey::End) => self.go_to(self.app.last_index()),
-            Key::Named(NamedKey::Tab) => self.toggle_hud(),
-            Key::Character(c) => match c.as_str() {
-                "+" | "=" => self.zoom(|a| a.zoom_by(app::ZOOM_STEP)),
-                "-" => self.zoom(|a| a.zoom_by(1.0 / app::ZOOM_STEP)),
-                "/" | "1" => self.zoom(App::zoom_actual),
-                "*" | "0" => self.zoom(App::zoom_fit),
-                "i" | "I" => self.toggle_negative(),
-                "s" | "S" => self.toggle_spectrum(),
-                _ => {}
-            },
-            _ => {}
+        // Escape first closes the menu / settings, whatever its shortcut is.
+        if ev.logical_key == Key::Named(NamedKey::Escape) && self.ui.close_popups() {
+            return self.redraw();
         }
+        let action = Chord::from_event(ev, self.modifiers).and_then(|c| self.keys.action(&c));
+        let Some(action) = action.filter(|a| !(ev.repeat && a.is_toggle())) else { return };
+        match action {
+            Action::Next => self.navigate(1),
+            Action::Previous => self.navigate(-1),
+            Action::First => self.go_to(0),
+            Action::Last => self.go_to(self.app.last_index()),
+            Action::ZoomIn => self.zoom(|a| a.zoom_by(app::ZOOM_STEP)),
+            Action::ZoomOut => self.zoom(|a| a.zoom_by(1.0 / app::ZOOM_STEP)),
+            Action::ZoomActual => self.zoom(App::zoom_actual),
+            Action::ZoomFit => self.zoom(App::zoom_fit),
+            Action::Windowed => self.toggle_windowed(),
+            Action::RotateLeft => self.rotate_jpeg(false),
+            Action::RotateRight => self.rotate_jpeg(true),
+            Action::Basket => self.toggle_basket(),
+            Action::Spectrum => self.toggle_spectrum(),
+            Action::Negative => self.toggle_negative(),
+            Action::ExposureUp => self.set_exposure(self.exposure + EXPOSURE_STEP),
+            Action::ExposureDown => self.set_exposure(self.exposure - EXPOSURE_STEP),
+            Action::ExposureReset => self.set_exposure(0.0),
+            Action::Hud => self.toggle_hud(),
+            Action::Quit => event_loop.exit(),
+        }
+    }
+
+    /// Exposure of high dynamic range images (EXR, HDR, RAW), in stops. Stays from one image to
+    /// the next; no effect on 8-bit images.
+    fn set_exposure(&mut self, stops: f32) {
+        if !self.shown_meta.as_ref().is_some_and(|m| m.linear) {
+            self.toast("Exposition : images EXR, HDR et RAW seulement");
+            return;
+        }
+        self.exposure = stops.clamp(-MAX_EXPOSURE, MAX_EXPOSURE);
+        self.sync_spectrum();
+        self.toast(format!("Exposition : {:+.1} EV", self.exposure));
     }
 
     /// Alt+← / Alt+→: lossless counter-clockwise / clockwise rotation (JPEG only),
@@ -496,6 +516,7 @@ impl Viewer {
         if let Some(r) = &mut self.renderer {
             r.set_spectrum(range);
             r.set_negative(self.negative);
+            r.set_exposure(self.exposure);
         }
         self.redraw();
     }
@@ -900,8 +921,19 @@ impl Viewer {
                 }
                 self.toast("LUT désactivée");
             }
-            UiAction::OpenSettings => self.ui.settings = Some(self.config),
-            UiAction::SaveSettings(mut new_config) => {
+            UiAction::OpenSettings => self.ui.open_settings(self.config, self.keys.as_ref().clone()),
+            UiAction::ExposureReset => self.set_exposure(0.0),
+            UiAction::SaveSettings(mut new_config, keys) => {
+                if keys != *self.keys {
+                    self.keys = Arc::new(keys.clone());
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = keys.save() {
+                            let _ =
+                                proxy.send_event(LoaderEvent::Notice(format!("shortcuts.txt non enregistré : {e}")));
+                        }
+                    });
+                }
                 // The settings dialog does not show the window mode: keep the current one.
                 new_config.windowed = self.config.windowed;
                 new_config.fit = self.config.fit;
@@ -1099,6 +1131,8 @@ impl Viewer {
             spectrum: self.spectrum,
             negative: self.negative,
             windowed: self.config.windowed,
+            keys: self.keys.clone(),
+            exposure: self.exposure,
             fit: self.config.fit,
             keep_zoom: self.config.keep_zoom,
             remember_page: self.config.remember_page,
@@ -1318,8 +1352,11 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
         // egui for navigation, would never reach the HUD).
         let mut consumed = false;
         if let (Some(overlay), Some(window)) = (&mut self.overlay, &self.window) {
-            let (c, repaint) = overlay.on_window_event(window, &event);
+            // Key press answering "new shortcut": egui must not act on it (Tab, Enter, Space…).
+            let capturing = self.ui.capture.is_some() && matches!(event, WindowEvent::KeyboardInput { .. });
+            let (c, repaint) = if capturing { (false, false) } else { overlay.on_window_event(window, &event) };
             consumed = self.overlay_drawn
+                && !capturing
                 && match event {
                     WindowEvent::KeyboardInput { .. } => overlay.wants_keyboard(),
                     WindowEvent::MouseInput { .. } => c || overlay.wants_pointer(),

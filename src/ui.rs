@@ -10,6 +10,7 @@ use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Order, Pos
 use winit::window::Window;
 
 use crate::config::{Config, MAX_RAM_MB, MIN_RAM_MB};
+use crate::keys::{Action, Chord, Keymap};
 
 /// egui primitives ready to be drawn by the renderer.
 pub struct EguiFrame {
@@ -84,7 +85,8 @@ pub enum UiAction {
     SelectLut,
     DisableLut,
     OpenSettings,
-    SaveSettings(Config),
+    SaveSettings(Config, Keymap),
+    ExposureReset,
     RegisterFileTypes,
     UnregisterFileTypes,
 }
@@ -97,6 +99,12 @@ pub struct UiState {
     pub menu_at: Option<Pos2>,
     /// Settings window open, with the value being edited (MB).
     pub settings: Option<Config>,
+    /// Shortcuts being edited in the settings window.
+    pub keys: Keymap,
+    /// Waiting for the key press of a new shortcut (action, chord replaced or `None`: added).
+    pub capture: Option<(Action, Option<usize>)>,
+    /// What the last assignment took from another action.
+    pub key_note: Option<String>,
     pub toast: Option<(String, Instant)>,
     /// Basket copy in progress.
     pub copy: Option<CopyState>,
@@ -146,11 +154,26 @@ impl UiState {
             || in_basket
     }
 
+    pub fn open_settings(&mut self, config: Config, keys: Keymap) {
+        self.settings = Some(config);
+        self.keys = keys;
+        self.capture = None;
+        self.key_note = None;
+    }
+
+    /// Answer to a capture. A chord used elsewhere moves here, and the window says so.
+    pub fn assign_key(&mut self, action: Action, slot: Option<usize>, chord: Chord) {
+        let label = chord.label();
+        let from = self.keys.assign(action, slot, chord);
+        self.key_note = from.map(|a| format!("« {label} » retiré de : {}", a.label()));
+    }
+
     /// Closes menu / settings. `true` if there was something to close.
     pub fn close_popups(&mut self) -> bool {
         let had = self.menu_at.is_some() || self.settings.is_some() || self.resume.is_some();
         self.menu_at = None;
         self.settings = None;
+        self.capture = None;
         self.resume = None;
         had
     }
@@ -181,6 +204,10 @@ pub struct Info {
     pub negative: bool,
     /// Windowed mode (instead of full screen).
     pub windowed: bool,
+    /// Keyboard shortcuts (shown in the menu).
+    pub keys: std::sync::Arc<Keymap>,
+    /// Exposure of linear images (stops).
+    pub exposure: f32,
     /// Fit mode (whole page, width, height).
     pub fit: crate::config::FitMode,
     /// AI upscaling choice, which choices can be used (module files present), and its state.
@@ -239,18 +266,21 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         (None, _) => "aucune".into(),
                     };
                     line(ui, "LUT", lut);
+                    if info.linear && info.exposure != 0.0 {
+                        line(ui, "Expo", format!("{:+.1} EV", info.exposure));
+                    }
                     if let Some(state) = &info.upscale_state {
                         line(ui, "IA", state.clone());
                     }
                     if let Some((lo, hi)) = info.mono {
-                        let mode = if info.spectrum { "spectre (S)" } else { "noir et blanc (S : spectre)" };
+                        let mode = if info.spectrum { "spectre" } else { "noir et blanc" };
                         line(ui, "Canal", format!("monocanal, valeurs {lo:.4} → {hi:.4} · {mode}"));
                     } else if let (true, Some((lo, hi))) = (info.spectrum, info.range) {
-                        line(ui, "Spectre", format!("moyenne R, V, B, {lo:.4} → {hi:.4} (S)"));
+                        line(ui, "Spectre", format!("moyenne R, V, B, {lo:.4} → {hi:.4}"));
                     }
                     if info.negative {
                         let then = if info.spectrum { ", puis spectre" } else { "" };
-                        line(ui, "Filtre", format!("négatif (I){then}"));
+                        line(ui, "Filtre", format!("négatif{then}"));
                     }
                     line(
                         ui,
@@ -329,18 +359,24 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                             actions.push(action);
                         }
                     };
+                    let hint = |a: Action| info.keys.hint(a);
                     let toggle = if info.in_basket { "Remove image from Basket" } else { "Add image to Basket" };
-                    pick(ui, info.full_size.is_some(), format!("{toggle}   (Ctrl+B)"), UiAction::ToggleImageBasket);
+                    pick(
+                        ui,
+                        info.full_size.is_some(),
+                        format!("{toggle}{}", hint(Action::Basket)),
+                        UiAction::ToggleImageBasket,
+                    );
                     let mut on = info.spectrum;
-                    if ui.checkbox(&mut on, "Spectrum mode   (S)").changed() {
+                    if ui.checkbox(&mut on, format!("Spectrum mode{}", hint(Action::Spectrum))).changed() {
                         spectrum_clicked = true;
                     }
                     let mut neg = info.negative;
-                    if ui.checkbox(&mut neg, "Negative mode   (I)").changed() {
+                    if ui.checkbox(&mut neg, format!("Negative mode{}", hint(Action::Negative))).changed() {
                         negative_clicked = true;
                     }
                     let mut windowed = info.windowed;
-                    if ui.checkbox(&mut windowed, "Windowed mode   (Enter)").changed() {
+                    if ui.checkbox(&mut windowed, format!("Windowed mode{}", hint(Action::Windowed))).changed() {
                         windowed_clicked = true;
                     }
                     use crate::config::FitMode;
@@ -349,6 +385,10 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         if ui.checkbox(&mut on, label).changed() {
                             fit_clicked = Some(mode);
                         }
+                    }
+                    if info.linear && info.exposure != 0.0 {
+                        let label = format!("Reset exposure ({:+.1} EV)", info.exposure);
+                        pick(ui, true, label, UiAction::ExposureReset);
                     }
                     let mut keep = info.keep_zoom;
                     if ui.checkbox(&mut keep, "Keep zoom level").changed() {
@@ -491,10 +531,11 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                     .color(DIM),
                 );
                 ui.separator();
+                shortcuts_section(ui, st);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Enregistrer").clicked() {
-                        actions.push(UiAction::SaveSettings(cfg));
+                        actions.push(UiAction::SaveSettings(cfg, st.keys.clone()));
                         close = true;
                     }
                     if ui.button("Annuler").clicked() {
@@ -503,7 +544,54 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                 });
             });
         st.settings = if close { None } else { Some(cfg) };
+        if close {
+            st.capture = None;
+        }
     }
 
     actions
+}
+
+/// Settings: list of the shortcuts, each one replaceable, removable, with "+" to add one.
+fn shortcuts_section(ui: &mut egui::Ui, st: &mut UiState) {
+    egui::CollapsingHeader::new("Raccourcis clavier").show(ui, |ui| {
+        ui.label(
+            RichText::new("Cliquez sur une touche pour la changer, sur + pour en ajouter une, sur × pour la retirer.")
+                .color(DIM),
+        );
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            egui::Grid::new("shortcuts").num_columns(2).striped(true).show(ui, |ui| {
+                for action in Action::all() {
+                    ui.label(action.label());
+                    ui.horizontal(|ui| {
+                        let chords: Vec<String> = st.keys.list(action).iter().map(Chord::label).collect();
+                        for (i, label) in chords.iter().enumerate() {
+                            let waiting = st.capture == Some((action, Some(i)));
+                            let text = if waiting { "Appuyez…" } else { label.as_str() };
+                            if ui.selectable_label(waiting, RichText::new(text).monospace()).clicked() {
+                                st.capture = Some((action, Some(i)));
+                            }
+                            if ui.small_button("×").clicked() {
+                                st.keys.remove(action, i);
+                                st.capture = None;
+                            }
+                        }
+                        let waiting = st.capture == Some((action, None));
+                        if ui.selectable_label(waiting, if waiting { "Appuyez…" } else { "+" }).clicked() {
+                            st.capture = Some((action, None));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(note) = &st.key_note {
+            ui.label(RichText::new(note).color(DIM));
+        }
+        if ui.button("Rétablir les raccourcis d'origine").clicked() {
+            st.keys = Keymap::default();
+            st.capture = None;
+            st.key_note = None;
+        }
+    });
 }

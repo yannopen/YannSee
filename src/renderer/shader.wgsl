@@ -29,7 +29,8 @@ struct Params {
     source_srgb: u32,
     // 1: negative mode (applied before the spectrum mode when both are on).
     negative: u32,
-    _pad0: u32,
+    // Exposure: gain on linear values (1 for sRGB sources).
+    exposure: f32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -151,11 +152,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         rgb = turbo(t);
         display_encoded = true;
     } else if (params.lut_active == 1u) {
-        rgb = apply_vlut(rgb);
+        rgb = apply_vlut(rgb * params.exposure);
         display_encoded = true;
     } else {
         // Without a LUT: direct display, HDR values > 1 are clipped.
-        rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        rgb = clamp(rgb * params.exposure, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     // Negative mode (without spectrum): inversion of the display-encoded image, i.e. the

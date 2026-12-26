@@ -33,7 +33,9 @@ pub struct Params {
     pub source_srgb: u32,
     /// 1: negative mode (applied before the spectrum mode).
     pub negative: u32,
-    pub _pad: [u32; 3],
+    /// Gain on linear values, before the LUT / clipping (1 for sRGB sources).
+    pub exposure: f32,
+    pub _pad: [u32; 2],
 }
 
 /// What the application asks to display for an image.
@@ -161,6 +163,8 @@ pub struct Renderer {
     spectrum: Option<(f32, f32)>,
     /// Negative mode active.
     negative: bool,
+    /// Exposure of linear images, in stops.
+    exposure: f32,
 }
 
 impl Renderer {
@@ -349,6 +353,7 @@ impl Renderer {
             egui: None,
             spectrum: None,
             negative: false,
+            exposure: 0.0,
         })
     }
 
@@ -390,6 +395,11 @@ impl Renderer {
     /// Negative mode for the displayed image (before the spectrum mode if both are on).
     pub fn set_negative(&mut self, on: bool) {
         self.negative = on;
+    }
+
+    /// Exposure in stops, for linear images (EXR, HDR, RAW).
+    pub fn set_exposure(&mut self, stops: f32) {
+        self.exposure = stops;
     }
 
     pub fn clear_image(&mut self) {
@@ -509,7 +519,8 @@ impl Renderer {
                     value_max: self.spectrum.map_or(1.0, |s| s.1),
                     source_srgb: !img.linear as u32,
                     negative: self.negative as u32,
-                    _pad: [0; 3],
+                    exposure: if img.linear { self.exposure.exp2() } else { 1.0 },
+                    _pad: [0; 2],
                 };
                 self.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
                 // Nearest when magnifying (sharp pixels), bilinear when downscaling.
