@@ -1,8 +1,8 @@
 # CLAUDE.md — Architecture & Spécifications Techniques de YannSee
 
-> État au 2026-12-18 : utilisée au quotidien (Windows 11). Depuis les phases 1-2 : mode fenêtré, BD `.cbr`/`.cbz`,
+> État au 2026-12-26 : utilisée au quotidien (Windows 11). Depuis les phases 1-2 : mode fenêtré, BD `.cbr`/`.cbz`,
 > Fit width/height, défilement doux, réglages dans `%APPDATA%`, agrandissement IA facultatif (`upscale/`, §10).
-> Version `Cargo.toml` 0.3.0 (pas encore publiée : dernière release GitHub v0.2.0).
+> Version `Cargo.toml` 0.5.0 (redessin IA photo / CG, raccourcis modifiables, exposition), pas publiée sur GitHub.
 > Dépôt public : <https://github.com/yannopen/YannSee> (`main`). Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
 
 ## 1. Vision & Philosophie du Projet
@@ -255,9 +255,9 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   `…\Uninstall\YannSee` (Paramètres → Applications) ; `uninstall.exe --uninstall` se copie dans %TEMP% pour pouvoir
   s'effacer, ne supprime que ses fichiers et garde `%APPDATA%\YannSee`. Options de test : `--silent`, `--dir <dossier>`,
   **`--no-registry`** (obligatoire pour tester ailleurs que chez l'utilisateur : pas d'association, pas de clé).
-  Testé le 2026-12-18 (dossier de test, `--no-registry`) : 7 fichiers identiques, IA trouvée dans `models\`,
+  Testé le 2026-12-18, puis le 2026-12-26 pour la 0.5.0 (dossier de test, `--no-registry`) : 7 fichiers identiques, IA trouvée dans `models\`,
   désinstallation complète ; la partie registre n'est vérifiable que par une vraie installation.
-  À la demande de l'utilisateur (2026-12-18), `latest release\YannSee-setup-0.4.2.exe` (non publié sur GitHub) à côté
+  À la demande de l'utilisateur, `latest release\YannSee-setup-0.5.0.exe` (2026-12-26, non publié sur GitHub) à côté
   du `yannsee.exe` v0.3.0.
 - **Publier une version** (≤ v0.3.0) : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, \~8 Mo) joint à une release GitHub
   (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.3.0 le 2026-12-18 : BD `.cbr` / `.cbz` et réglages dans `%APPDATA%` ; pas de v0.2.1 publiée). L'exe n'est jamais committé dans le dépôt.
