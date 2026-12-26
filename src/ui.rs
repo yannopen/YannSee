@@ -11,6 +11,7 @@ use winit::window::Window;
 
 use crate::config::{Config, MAX_RAM_MB, MIN_RAM_MB};
 use crate::keys::{Action, Chord, Keymap};
+use crate::reimagine::{self, AiConfig, Style};
 
 /// egui primitives ready to be drawn by the renderer.
 pub struct EguiFrame {
@@ -87,6 +88,19 @@ pub enum UiAction {
     OpenSettings,
     SaveSettings(Config, Keymap),
     ExposureReset,
+    /// AI redraw: start, stop, original / redrawn, save the result.
+    Redraw(Style),
+    RedrawCancel,
+    RedrawToggle,
+    RedrawSave,
+    /// AI window: open, close, pick the folder or a checkpoint, save the choice, install.
+    OpenAi,
+    CloseAi,
+    AiPickFolder,
+    AiPickCheckpoint,
+    AiConfig(AiConfig),
+    AiInstall,
+    AiStopInstall,
     RegisterFileTypes,
     UnregisterFileTypes,
 }
@@ -110,6 +124,18 @@ pub struct UiState {
     pub copy: Option<CopyState>,
     /// Comic just reopened: offer to resume at the remembered page.
     pub resume: Option<ResumePrompt>,
+    /// AI window open: settings and what the folder contains.
+    pub ai: Option<(AiConfig, reimagine::Status)>,
+    /// AI redraw or installation in progress (share done, text), drawn even without the menu.
+    pub ai_busy: Option<AiBusy>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiBusy {
+    pub value: f32,
+    pub text: String,
+    /// Installation (otherwise: an image being redrawn).
+    pub install: bool,
 }
 
 /// Question shown when a comic already read is reopened.
@@ -149,6 +175,8 @@ impl UiState {
             || self.menu_at.is_some()
             || self.settings.is_some()
             || self.resume.is_some()
+            || self.ai.is_some()
+            || self.ai_busy.is_some()
             || self.toast_active()
             || self.copy.is_some()
             || in_basket
@@ -170,11 +198,12 @@ impl UiState {
 
     /// Closes menu / settings. `true` if there was something to close.
     pub fn close_popups(&mut self) -> bool {
-        let had = self.menu_at.is_some() || self.settings.is_some() || self.resume.is_some();
+        let had = self.menu_at.is_some() || self.settings.is_some() || self.resume.is_some() || self.ai.is_some();
         self.menu_at = None;
         self.settings = None;
         self.capture = None;
         self.resume = None;
+        self.ai = None;
         had
     }
 }
@@ -219,6 +248,8 @@ pub struct Info {
     pub comic: bool,
     pub upscale_available: [bool; 3],
     pub upscale_state: Option<String>,
+    /// AI redraw of the current image: style, finished, on screen.
+    pub redrawn: Option<(Style, bool, bool)>,
 }
 
 const PANEL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 170);
@@ -420,6 +451,20 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         }
                     }
                     ui.separator();
+                    ui.label(RichText::new("AI redraw (SDXL)").color(DIM));
+                    let idle = st.ai_busy.is_none() && info.full_size.is_some();
+                    for style in [Style::Photo, Style::Cg] {
+                        let again = info.redrawn.is_some_and(|(s, _, _)| s == style);
+                        let label = format!("{}{}", style.label(), if again { "  (another version)" } else { "" });
+                        pick(ui, idle, label, UiAction::Redraw(style));
+                    }
+                    if let Some((_, finished, shown)) = info.redrawn {
+                        let label = if shown { "Show original" } else { "Show AI version" };
+                        pick(ui, true, label.into(), UiAction::RedrawToggle);
+                        pick(ui, finished, "Save AI version as…".into(), UiAction::RedrawSave);
+                    }
+                    pick(ui, true, "AI settings…".into(), UiAction::OpenAi);
+                    ui.separator();
                     pick(
                         ui,
                         n > 0 && st.copy.is_none(),
@@ -462,6 +507,28 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
         if !actions.is_empty() {
             st.menu_at = None;
         }
+    }
+
+    // --- AI redraw or installation in progress (bottom right) ---------------------------------------
+    if let Some(busy) = &st.ai_busy {
+        egui::Area::new(Id::unique("ai-busy"))
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
+            .order(Order::Foreground)
+            .show(ctx, |ui| {
+                panel().show(ui, |ui| {
+                    ui.set_width(280.0);
+                    ui.label(RichText::new(&busy.text).color(TEXT));
+                    ui.add(egui::ProgressBar::new(busy.value).show_percentage());
+                    if ui.button("Arrêter").clicked() {
+                        actions.push(if busy.install { UiAction::AiStopInstall } else { UiAction::RedrawCancel });
+                    }
+                });
+            });
+    }
+
+    // --- AI settings: folder, installation, checkpoint ------------------------------------------------
+    if let Some((config, status)) = &st.ai {
+        ai_window(ctx, config, status, st.ai_busy.as_ref().is_some_and(|b| b.install), &mut actions);
     }
 
     // --- Resume reading (comic reopened) ------------------------------------------------
@@ -594,4 +661,207 @@ fn shortcuts_section(ui: &mut egui::Ui, st: &mut UiState) {
             st.key_note = None;
         }
     });
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1} Go", bytes as f64 / 1e9).replace('.', ",")
+}
+
+/// AI window. Nothing is downloaded before a click on the button that gives the size.
+fn ai_window(
+    ctx: &Context,
+    config: &AiConfig,
+    status: &reimagine::Status,
+    installing: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    egui::Window::new("AI redraw — réglages")
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.label("Redessine l'image en photo ou en image de synthèse, avec SDXL guidé par le trait.");
+            ui.label(RichText::new("Carte NVIDIA nécessaire (8 Go de mémoire vidéo ou plus).").color(DIM));
+            ui.separator();
+            ui.label("Dossier de ComfyUI et des modèles :");
+            ui.horizontal(|ui| {
+                let shown = config.folder.as_ref().map_or("(aucun)".into(), |f| f.display().to_string());
+                ui.label(RichText::new(shown).monospace());
+                if ui.add_enabled(!installing, egui::Button::new("Choisir…")).clicked() {
+                    actions.push(UiAction::AiPickFolder);
+                }
+            });
+            if config.folder.is_some() {
+                ui.label(match &status.program {
+                    Some((comfy, _)) => format!("ComfyUI trouvé : {}", comfy.display()),
+                    None => "ComfyUI absent de ce dossier : il sera installé (avec Python et PyTorch).".into(),
+                });
+                for m in &status.missing {
+                    ui.label(RichText::new(format!("À télécharger : {}, {}", m.label, gb(m.bytes))).color(DIM));
+                }
+                if status.ready() {
+                    ui.label(RichText::new("Prêt : clic droit sur une image, Photo ou CG.").color(GOLD));
+                } else {
+                    let (down, disk) = status.to_install();
+                    let fits = status.free.is_none_or(|f| f > disk + disk / 20);
+                    let free = status.free.map(|f| format!(", libre : {}", gb(f))).unwrap_or_default();
+                    ui.label(format!("Place nécessaire : {}{free}", gb(disk)));
+                    let label = format!("Télécharger et installer ({})", gb(down));
+                    if ui
+                        .add_enabled(fits && !installing, egui::Button::new(label))
+                        .on_disabled_hover_text(if installing { "Installation en cours" } else { "Pas assez de place" })
+                        .clicked()
+                    {
+                        actions.push(UiAction::AiInstall);
+                    }
+                }
+            } else {
+                ui.label(
+                    RichText::new("Un ComfyUI déjà installé est utilisé tel quel. Sinon, choisissez un dossier vide.")
+                        .color(DIM),
+                );
+            }
+            ui.separator();
+            ui.label("Modèle SDXL (checkpoint) :");
+            let name = |p: &std::path::Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let current = config.checkpoint.as_ref().map_or("Automatique".into(), |p| name(p));
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("checkpoint").width(320.0).selected_text(current).show_ui(ui, |ui| {
+                    let mut choice = config.checkpoint.clone();
+                    ui.selectable_value(&mut choice, None, "Automatique");
+                    for p in &status.checkpoints {
+                        ui.selectable_value(&mut choice, Some(p.clone()), name(p));
+                    }
+                    if choice != config.checkpoint {
+                        actions.push(UiAction::AiConfig(AiConfig { checkpoint: choice, ..config.clone() }));
+                    }
+                });
+                if ui.button("Autre fichier…").clicked() {
+                    actions.push(UiAction::AiPickCheckpoint);
+                }
+            });
+            ui.label(
+                RichText::new("Toute variante de SDXL convient (RealVisXL, Juggernaut, DreamShaper XL, Pony…).")
+                    .color(DIM),
+            );
+            ui.add_space(6.0);
+            if ui.button("Fermer").clicked() {
+                actions.push(UiAction::CloseAi);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, RawInput, Rect};
+
+    fn info(redrawn: Option<(Style, bool, bool)>) -> Info {
+        Info {
+            name: "page.jpg".into(),
+            index: None,
+            full_size: Some((1000, 1500)),
+            source: "JPEG",
+            linear: false,
+            showing_full: false,
+            lut: None,
+            zoom_pct: 100.0,
+            cache_fit: (0, 0),
+            cache_full: (0, 0),
+            max_ram_mb: 2048,
+            basket_count: 0,
+            in_basket: false,
+            mono: None,
+            range: None,
+            spectrum: false,
+            negative: false,
+            windowed: true,
+            keys: Default::default(),
+            exposure: 0.0,
+            fit: Default::default(),
+            keep_zoom: false,
+            remember_page: true,
+            upscale: Default::default(),
+            comic: false,
+            upscale_available: [true, false, false],
+            upscale_state: None,
+            redrawn,
+        }
+    }
+
+    /// Draws the UI without a window, clicks on the text `label` and returns the actions.
+    /// `None` if this text is not on screen.
+    fn click(st: &mut UiState, info: &Info, label: &str) -> Option<Vec<UiAction>> {
+        let ctx = Context::default();
+        let mut frame = |events: Vec<Event>| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1000.0)));
+            let mut actions = Vec::new();
+            let mut out = ctx.run_pass(RawInput { screen_rect, events, ..Default::default() }, |ctx| {
+                actions.extend(draw(ctx, st, info));
+            });
+            out.textures_delta.clear();
+            (actions, out.shapes)
+        };
+        frame(vec![]);
+        let (_, shapes) = frame(vec![]);
+        let at = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(label) => Some(t.pos + t.galley.size() / 2.0),
+            _ => None,
+        })?;
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![Event::PointerMoved(at)]);
+        let mut actions = frame(vec![button(true)]).0;
+        actions.extend(frame(vec![button(false)]).0);
+        Some(actions)
+    }
+
+    fn menu() -> UiState {
+        UiState { menu_at: Some(Pos2::new(20.0, 20.0)), ..Default::default() }
+    }
+
+    #[test]
+    fn redraw_menu() {
+        assert_eq!(click(&mut menu(), &info(None), "Photo"), Some(vec![UiAction::Redraw(Style::Photo)]));
+        assert_eq!(click(&mut menu(), &info(None), "CG"), Some(vec![UiAction::Redraw(Style::Cg)]));
+        assert_eq!(click(&mut menu(), &info(None), "Show original"), None);
+        let done = info(Some((Style::Cg, true, true)));
+        assert_eq!(click(&mut menu(), &done, "Show original"), Some(vec![UiAction::RedrawToggle]));
+        assert_eq!(click(&mut menu(), &done, "Save AI version"), Some(vec![UiAction::RedrawSave]));
+        let hidden = info(Some((Style::Cg, true, false)));
+        assert_eq!(click(&mut menu(), &hidden, "Show AI version"), Some(vec![UiAction::RedrawToggle]));
+        // Still being drawn: nothing to save, no second request.
+        let mut busy = menu();
+        busy.ai_busy = Some(AiBusy { value: 0.5, text: "IA CG".into(), install: false });
+        assert_eq!(click(&mut busy, &info(Some((Style::Cg, false, true))), "Save AI version"), Some(vec![]));
+        assert_eq!(click(&mut busy, &info(None), "Photo"), Some(vec![]));
+        assert_eq!(click(&mut busy, &info(None), "Arrêter"), Some(vec![UiAction::RedrawCancel]));
+    }
+
+    #[test]
+    fn install_needs_a_click_and_enough_space() {
+        let config = AiConfig { folder: Some("D:\\IA".into()), checkpoint: None };
+        let state = |free| {
+            let status = reimagine::Status { free: Some(free), ..reimagine::inspect(&AiConfig::default()) };
+            UiState { ai: Some((config.clone(), status)), ..Default::default() }
+        };
+        let label = "Télécharger et installer (13,3 Go)";
+        assert_eq!(click(&mut state(100 << 30), &info(None), label), Some(vec![UiAction::AiInstall]));
+        assert_eq!(click(&mut state(5 << 30), &info(None), label), Some(vec![]));
+        assert_eq!(click(&mut state(5 << 30), &info(None), "Choisir…"), Some(vec![UiAction::AiPickFolder]));
+    }
+
+    #[test]
+    fn shortcut_capture() {
+        let mut st = UiState::default();
+        st.open_settings(Config::default(), Keymap::default());
+        assert!(click(&mut st, &info(None), "Raccourcis clavier").is_some());
+        assert_eq!(click(&mut st, &info(None), "Enregistrer").map(|a| a.len()), Some(1));
+        assert!(st.settings.is_none());
+    }
 }

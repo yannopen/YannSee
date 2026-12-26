@@ -37,6 +37,17 @@ Unicode data (crates "unicode-ident", "unicode-properties") - Unicode License v3
 Copyright (c) Unicode, Inc. https://www.unicode.org/license.txt
 
 --------------------------------------------------------------------------------
+Optional AI redraw (photo / CG)
+--------------------------------------------------------------------------------
+Nothing of the following is distributed with YannSee. At the user's request,
+YannSee downloads it from its publishers to a folder chosen by the user:
+* uv (Apache-2.0 / MIT), Python (PSF License), PyTorch (BSD-3-Clause)
+* ComfyUI (GPL-3.0), run as a separate process: https://github.com/Comfy-Org/ComfyUI
+* RealVisXL V5.0 (CreativeML Open RAIL++-M), https://huggingface.co/SG161222/RealVisXL_V5.0
+* ControlNet Union SDXL (Apache-2.0), https://huggingface.co/xinsir/controlnet-union-sdxl-1.0
+* SDXL VAE fp16 fix (MIT), https://huggingface.co/madebyollin/sdxl-vae-fp16-fix
+
+--------------------------------------------------------------------------------
 Optional AI upscaling module (yannsee_upscale.dll and models\*.ysm)
 --------------------------------------------------------------------------------
 The DLL is YannSee's own implementation (Apache-2.0) of the Real-ESRGAN networks

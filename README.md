@@ -50,10 +50,23 @@ Si l'exécutable est déplacé, relancer `--register` depuis son nouvel emplacem
 | Mode spectre (fausses couleurs) | `S` |
 | Mode négatif | `I` |
 | Plein écran ↔ fenêtre | `Entrée` |
+| Exposition + / - / remise à zéro (EXR, HDR, RAW) | `Ctrl` `+` / `Ctrl` `-` / `Ctrl` `0` |
 | Informations (HUD) | `Tab` |
 | Menu (Basket, modes, mode fenêtré, LUT, réglages) | Clic droit |
 | Quitter | `Échap`, double-clic gauche ou clic du milieu |
 
+Tous les raccourcis clavier se changent dans *Settings* → *Raccourcis clavier* (cliquer sur la touche, puis appuyer
+sur la nouvelle ; une même action peut avoir plusieurs touches).
+
+* **Exposition** (EXR, HDR, RAW) : `Ctrl +` / `Ctrl -` éclaircit ou assombrit par pas d'un demi-diaphragme ; la valeur
+  reste d'une image à l'autre et s'affiche dans le HUD.
+* **Redessiner en photo ou en CG** (clic droit → *AI redraw*, facultatif) : l'image est redessinée par SDXL, guidé par
+  le trait du dessin. Une page de BD est traitée case par case (les cases s'affichent au fur et à mesure) et ses bulles
+  d'origine sont remises en place. Le même menu montre l'original, relance une autre version ou enregistre le résultat ;
+  le fichier d'origine n'est jamais modifié. Demande une carte NVIDIA (8 Go de mémoire vidéo ou plus).
+  Au premier usage, choisissez un dossier : un **ComfyUI** déjà installé est utilisé tel quel ; sinon YannSee y
+  installe le nécessaire (environ 13 Go à télécharger, 17 Go sur le disque) après votre accord. *AI settings…* permet
+  de choisir une autre variante de SDXL (RealVisXL, Juggernaut, DreamShaper XL, Pony…).
 * **BD** (`.cbr`, `.cbz`) : l'archive s'ouvre sur sa première page. La molette fait défiler une page plus haute que
   l'écran, puis passe à la suivante en bas (à la précédente en haut) ; les flèches tournent les pages.
 * **Agrandissement IA des BD** (clic droit → *AI upscale*, facultatif) : au-delà de 100 %, une page de BD est
@@ -91,6 +104,8 @@ Une ancienne version les gardait à côté de l'exe : ils y sont encore lus tant
 | Fichier | Rôle |
 |---|---|
 | `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`), `fit` (`page`, `width` ou `height`), `keep_zoom`, `remember_page` |
+| `shortcuts.txt` | Raccourcis clavier modifiés |
+| `ai.txt` | *AI redraw* : dossier de ComfyUI et des modèles, modèle SDXL choisi |
 | `basket.txt` | Contenu du Basket (un chemin par ligne) |
 | `history.txt` | Dernière page lue de chaque BD (nom haché, page) |
 | `default.vlut` | LUT chargée au démarrage (facultatif, aussi accepté à côté de l'exe) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |

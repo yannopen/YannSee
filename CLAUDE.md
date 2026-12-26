@@ -55,6 +55,11 @@ Pas d'interface encombrante (pas de barre d'outils, pas de catalogue).
 - **Orientation :** RAF et JPEG verticaux redressés d'après l'orientation EXIF (RAF : EXIF du JPEG intégré).
   - `Alt + ←` / `Alt + →` (**JPEG uniquement**) : rotation anti-horaire / horaire **sans perte** — seule la balise
     d'orientation EXIF du fichier est réécrite (2 octets en place ; EXIF complété si absent).
+- **Raccourcis modifiables** (2026-12-26, `src/keys.rs`) : *Settings* → *Raccourcis clavier* ; `Action` → liste de
+  touches, enregistrés dans `shortcuts.txt`. Les raccourcis cités ici sont ceux d'origine. `Échap` ferme toujours
+  d'abord menu / fenêtres, quel que soit le raccourci de sortie.
+- **Exposition** (2026-12-26) : `Ctrl +` / `Ctrl -` (pas de 0,5 EV, ±20), `Ctrl 0` = 0 ; images linéaires seulement
+  (EXR, HDR, RAW). Gain appliqué dans le shader **avant** LUT / écrêtage ; reste d'une image à l'autre, pas enregistré.
 - **Basket (panier) :** `Ctrl + B` ajoute / retire l'image courante. Badge doré « Basket · N » en haut à droite quand
   l'image y est. **Persistant** entre les sessions (`basket.txt` dans `%APPDATA%\YannSee`).
 - **Clic droit :** menu contextuel (egui) : *Add/Remove image to Basket*, *Copy Basket to Folder…* (sélecteur natif
@@ -167,6 +172,8 @@ src/
 ├── config.rs            # config.toml (budget RAM, sélection dans l'Explorateur)
 ├── platform.rs          # Win32 : priorités de threads, instance unique, association des fichiers, Explorateur
 ├── ui.rs                # Surimpression egui : HUD, badge, menu clic droit, réglages, messages
+├── keys.rs              # Raccourcis clavier modifiables (shortcuts.txt)
+├── reimagine.rs         # Redessin IA photo / CG : dossier ComfyUI, processus Python, installation (§11)
 ├── history.rs           # BD : dernière page lue par album (noms hachés), history.txt
 ├── upscale.rs           # Agrandissement IA : chargement de la DLL à la demande, thread, envoi GPU
 ├── cache/
@@ -182,6 +189,8 @@ src/
 └── renderer/
     ├── mod.rs           # wgpu : surface, textures, uploads par bandes, LUT, rendu + egui
     └── shader.wgsl      # Pan/zoom, réduction 4×4, LUT 1D + 3D
+ai/yannsee_ai.py         # Processus Python du redessin IA (intégré à l'exe par include_str!)
+ai/setup.ps1             # Installation autonome (ComfyUI, PyTorch, modèles), intégrée à l'exe ; garder le BOM UTF-8
 build.rs                 # Icône de l'exe (ressource Windows générée en Rust pur)
 assets/icon.png          # Icône (fenêtre, barre des tâches, exe, fichiers associés)
 tools/bake_vlut.py       # Génération des .vlut depuis une config OCIO (Python, hors build)
@@ -196,7 +205,7 @@ models/                  # Poids IA (.pth officiels, .ysm convertis) — ignoré
 docs/PORTAGE_MAC.md      # Brief de portage macOS Apple Silicon
 ```
 
-**Données de l'utilisateur** (à ne jamais supprimer sans vérifier) : `config.toml`, `basket.txt`, `history.txt`,
+**Données de l'utilisateur** (à ne jamais supprimer sans vérifier) : `config.toml`, `shortcuts.txt`, `ai.txt`, `basket.txt`, `history.txt`,
 `default.vlut`
 (facultatif), dans **`%APPDATA%\YannSee`** depuis la v0.2.1 (`platform::user_data_dir`, `FOLDERID_RoamingAppData`).
 Lecture : copie de `%APPDATA%\YannSee`, sinon ancienne copie à côté de l'exe (≤ v0.2.0, jamais effacée) ; écriture
@@ -316,7 +325,26 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   Rendu : traits nets, couleurs moins aplaties qu'Anime 6B, meilleur compromis pour les BD aquarellées.
 - **Pistes** : f16 (`SHADER_F16`, ~2x), variante `realesr-general-wdn-x4v3` (moins débruitée, garde le grain).
 
-## 11. Backlog (demandes à faire)
+## 11. Redessin IA photo / CG (`src/reimagine.rs`, `ai/`, 2026-12-26)
+
+- **But** : clic droit → *AI redraw* → *Photo* / *CG* sur toute image : SDXL img2img + ControlNet Union (lineart).
+  Aussi `yannsee <image> --redraw photo|cg` (pratique pour tester). Rien au démarrage de YannSee.
+- **Processus** : YannSee lance `python yannsee_ai.py --comfy <dossier> --serve` ; ComfyUI est utilisé **comme
+  bibliothèque** (pas de serveur ni de port) et son dossier n'est jamais modifié. Lignes séparées par des tabulations
+  sur stdin / stdout (protocole en tête du script). Il s'arrête avec YannSee (fin de stdin) ou après 5 min d'inactivité
+  (rend la mémoire vidéo). Fichiers temporaires : `%TEMP%\YannSee-ai-<pid>\` (`worker.log` en cas d'erreur).
+- **Méthode** : cases trouvées en suivant le blanc de la page depuis les bords (`find_panels`), une case à la fois à
+  ~1 Mpx ; image de départ sans l'encre (`remove_ink`), denoise 0,85, guidage 0,8 jusqu'à 80 % des étapes ; couleurs
+  larges de l'original rendues (`keep_colours`) ; bulles d'origine recollées (`find_balloons`). Page entière d'un coup :
+  le résultat reste une BD. Guidage plus faible : contenu inventé. SDXL de base : nettement moins bon qu'une variante photo.
+- **Dossier** (`ai.txt`) : un ComfyUI existant (`.venv`, `venv` ou `python_embeded`) est utilisé tel quel ; sinon
+  `setup.ps1` installe tout dans le dossier choisi (uv, Python 3.12, ComfyUI et PyTorch cu130 de versions fixées, modèles
+  vérifiés par SHA-256, reprise après coupure), après un clic sur le bouton qui annonce la taille. Modèle automatique :
+  variante photo si présente ; les checkpoints SDXL sont reconnus à l'en-tête du fichier.
+- **Sur ce PC** : ne rien télécharger, utiliser `C:\comfyui` (demande de l'utilisateur).
+- **Limites** : visages et vêtements varient d'une case à l'autre ; onomatopées dessinées parfois déformées.
+
+## 12. Backlog (demandes à faire)
 
 (vide)
 

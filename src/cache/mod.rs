@@ -95,6 +95,14 @@ pub enum LoaderEvent {
         model: crate::config::UpscaleModel,
         gpu: Arc<GpuImage>,
     },
+    /// AI redraw (photo / CG): progress, images, installation.
+    Ai(crate::reimagine::Event),
+    /// AI redraw: the input image is written, hand this request to the process `worker`.
+    AiRequest {
+        worker: u64,
+        id: u64,
+        request: String,
+    },
     /// AI upscaling refused for this page (too large, HDR, error).
     UpscaleSkipped {
         path: PathBuf,

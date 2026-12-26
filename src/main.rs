@@ -1,6 +1,6 @@
 //! YannSee — instant image viewer (pure Rust, wgpu).
 //!
-//! Usage: `yannsee <image> [--lut <file.vlut>]`
+//! Usage: `yannsee <image> [--lut <file.vlut>] [--redraw photo|cg]`
 //! A `default.vlut` next to the executable is loaded automatically.
 //! `yannsee --register` / `--unregister`: (un)associates image file types with YannSee.
 //! Single instance: launching YannSee again hands the file to the open window.
@@ -15,6 +15,7 @@ mod config;
 mod history;
 mod keys;
 mod platform;
+mod reimagine;
 mod renderer;
 mod ui;
 mod upscale;
@@ -34,8 +35,9 @@ use app::App;
 use cache::{ImageCache, LoaderEvent, Status};
 use config::{Config, UpscaleModel};
 use keys::{Action, Chord, Keymap};
+use reimagine::{Ai, Redrawn, Style};
 use renderer::{GpuImage, Renderer};
-use ui::{CopyState, Overlay, ResumePrompt, UiAction, UiState};
+use ui::{AiBusy, CopyState, Overlay, ResumePrompt, UiAction, UiState};
 
 /// Double-click delay and tolerance (Windows defaults).
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
@@ -58,14 +60,22 @@ struct Args {
     image: Option<PathBuf>,
     lut: Option<PathBuf>,
     register: Option<bool>,
+    /// AI redraw of the opened image, started as soon as it is shown.
+    redraw: Option<Style>,
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { image: None, lut: None, register: None };
+    let mut args = Args { image: None, lut: None, register: None, redraw: None };
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         if a == "--lut" {
             args.lut = it.next().map(PathBuf::from);
+        } else if a == "--redraw" {
+            args.redraw = match it.next().as_deref().and_then(|s| s.to_str()) {
+                Some("photo") => Some(Style::Photo),
+                Some("cg") => Some(Style::Cg),
+                _ => None,
+            };
         } else if a == "--register" {
             args.register = Some(true);
         } else if a == "--unregister" {
@@ -174,6 +184,8 @@ struct Viewer {
     upscale_skipped: Vec<PathBuf>,
     /// Which AI choices can be used (checked when the menu opens).
     upscale_available: [bool; 3],
+    /// AI redraw as a photo / CG render (Python process, created on first use).
+    ai: Ai,
     /// Texture of the current image from the cache, its full size, and the texture on screen
     /// (the same, or its AI upscaled version).
     base_image: Option<(Arc<GpuImage>, (u32, u32))>,
@@ -197,7 +209,9 @@ impl Viewer {
         app.no_upscale = config.windowed;
         app.fit_mode = config.fit;
         app.keep_zoom = config.keep_zoom;
+        let ai = Ai::new(proxy.clone());
         Self {
+            ai,
             args,
             config,
             proxy,
@@ -334,6 +348,7 @@ impl Viewer {
                 }
                 self.base_image = Some((gpu.clone(), shown.full_size));
                 self.on_screen = Some(gpu.clone());
+                self.displayed = Some((current.clone(), gpu.clone()));
                 // Another version of the same image (screen ↔ full resolution): keep zoom and position.
                 if !same_image {
                     let reading = cache::archive::is_virtual(&current);
@@ -358,7 +373,6 @@ impl Viewer {
                     range: shown.range,
                 });
                 self.sync_spectrum();
-                self.displayed = Some((current, gpu));
                 self.redraw();
                 self.reveal_window();
                 // Fit width / height can enlarge beyond the screen version: ask for the full resolution.
@@ -366,6 +380,9 @@ impl Viewer {
                     self.zoom(|_| {});
                 }
                 self.update_upscale();
+                if let Some(style) = self.args.redraw.take() {
+                    self.redraw_with_ai(style);
+                }
             }
             Status::Failed(error) => {
                 // Black screen rather than the previous image, so as not to mislead.
@@ -754,7 +771,8 @@ impl Viewer {
     /// texture from the cache.
     fn choose_texture(&mut self) {
         let Some((base, full)) = self.base_image.clone() else { return };
-        let want = self.upscale_target().and_then(|p| self.has_upscaled(&p)).unwrap_or(base);
+        let redrawn = self.shown_redraw().map(|r| r.gpu.clone());
+        let want = redrawn.or_else(|| self.upscale_target().and_then(|p| self.has_upscaled(&p))).unwrap_or(base);
         if self.on_screen.as_ref().is_some_and(|g| Arc::ptr_eq(g, &want)) {
             return;
         }
@@ -763,6 +781,187 @@ impl Viewer {
         }
         self.on_screen = Some(want);
         self.redraw();
+    }
+
+    /// AI redraw of the image on screen, if it is the version to show.
+    fn shown_redraw(&self) -> Option<&Redrawn> {
+        let (path, _) = self.displayed.as_ref()?;
+        self.ai.result(path).filter(|_| self.ai.show)
+    }
+
+    /// Right-click menu: redraws the current image. Without a usable folder, opens the AI window.
+    fn redraw_with_ai(&mut self, style: Style) {
+        let (Some(path), Some(r)) = (self.app.current_path.clone(), &self.renderer) else { return };
+        if self.ai.config.folder.is_none() {
+            self.ai.config.folder = reimagine::detect_folder();
+        }
+        if !reimagine::inspect(&self.ai.config).ready() {
+            self.open_ai_window();
+            return;
+        }
+        let (uploader, max) = (r.uploader(), r.max_texture_dim());
+        if let Err(e) = self.ai.start(path, style, self.exposure, uploader, max) {
+            self.toast(format!("IA : {e}"));
+        }
+        self.sync_ai();
+    }
+
+    fn open_ai_window(&mut self) {
+        if self.ai.config.folder.is_none() {
+            self.ai.config.folder = reimagine::detect_folder();
+        }
+        self.ensure_overlay();
+        self.ui.ai = Some((self.ai.config.clone(), reimagine::inspect(&self.ai.config)));
+        self.redraw();
+    }
+
+    /// Applies and saves the AI settings, then refreshes the window if it is open.
+    fn set_ai_config(&mut self, config: reimagine::AiConfig) {
+        self.ai.config = config;
+        if let Err(e) = self.ai.config.save() {
+            self.toast(format!("ai.txt non enregistré : {e}"));
+        }
+        self.open_ai_window();
+    }
+
+    /// Progress panel, from the state of the AI.
+    fn sync_ai(&mut self) {
+        let job = self.ai.job.as_ref().map(|j| {
+            let left = j.left.map(|s| match s {
+                0..60 => format!(" · {s} s"),
+                _ => format!(" · {} min {:02} s", s / 60, s % 60),
+            });
+            let text = format!("IA {} · {}{}", j.style.label(), j.text, left.unwrap_or_default());
+            AiBusy { value: j.value, text, install: false }
+        });
+        let install =
+            self.ai.setup.as_ref().map(|(value, text)| AiBusy { value: *value, text: text.clone(), install: true });
+        self.ui.ai_busy = job.or(install);
+        self.redraw();
+    }
+
+    /// Native dialog on a separate thread; the answer comes back as an event.
+    fn ai_dialog(
+        &self,
+        title: &'static str,
+        pick: impl FnOnce(rfd::FileDialog) -> Option<reimagine::Event> + Send + 'static,
+    ) {
+        let (window, proxy) = (self.window.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if let Some(w) = &window {
+                dialog = dialog.set_parent(&**w);
+            }
+            if let Some(event) = pick(dialog) {
+                let _ = proxy.send_event(LoaderEvent::Ai(event));
+            }
+        });
+    }
+
+    /// Saves the redrawn image as PNG or JPEG where the user wants it.
+    fn save_redraw(&mut self) {
+        let Some(path) = self.app.current_path.clone() else { return };
+        let Some((file, style)) = self.ai.result(&path).and_then(|r| Some((r.file.clone()?, r.style))) else { return };
+        // Page of an archive: "album - page", next to the album.
+        let (dir, stem) = match cache::archive::split(&path) {
+            Some((archive, entry)) => {
+                let stem = |p: &std::path::Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                (archive.parent(), format!("{} - {}", stem(archive), stem(std::path::Path::new(&entry))))
+            }
+            None => (path.parent(), path.file_stem().unwrap_or_default().to_string_lossy().into_owned()),
+        };
+        let dir = dir.map(|d| d.to_path_buf());
+        let (window, proxy) = (self.window.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Save AI version")
+                .add_filter("PNG", &["png"])
+                .set_file_name(format!("{stem} ({}).png", style.label()));
+            if let Some(d) = dir {
+                dialog = dialog.set_directory(d);
+            }
+            if let Some(w) = &window {
+                dialog = dialog.set_parent(&**w);
+            }
+            let Some(dest) = dialog.save_file() else { return };
+            let msg = match std::fs::copy(&file, &dest) {
+                Ok(_) => format!("Enregistrée : {}", dest.display()),
+                Err(e) => format!("{} : {e}", dest.display()),
+            };
+            let _ = proxy.send_event(LoaderEvent::Notice(msg));
+        });
+    }
+
+    fn on_ai_event(&mut self, event: reimagine::Event) {
+        use reimagine::Event;
+        let current = self.ai.job.as_ref().map(|j| j.id);
+        match event {
+            Event::FolderPicked(folder) => {
+                self.set_ai_config(reimagine::AiConfig { folder: Some(folder), ..self.ai.config.clone() });
+            }
+            Event::CheckpointPicked(file) => {
+                if reimagine::is_sdxl(&file) {
+                    self.set_ai_config(reimagine::AiConfig { checkpoint: Some(file), ..self.ai.config.clone() });
+                } else {
+                    self.toast(format!("{} n'est pas un modèle SDXL complet", file_name(&file)));
+                }
+            }
+            Event::Progress { value, left, text } => {
+                if let Some(job) = &mut self.ai.job {
+                    (job.value, job.left, job.text) = (value, left, text);
+                }
+            }
+            Event::Image { id, gpu, file } => {
+                if current != Some(id) {
+                    return;
+                }
+                let finished = file.is_some();
+                let Some((path, style)) = self.ai.job.as_ref().map(|j| (j.path.clone(), j.style)) else { return };
+                if finished {
+                    self.ai.job = None;
+                }
+                self.ai.results.retain(|r| r.path != path);
+                self.ai.results.push(Redrawn { path, style, gpu, file });
+                while self.ai.results.len() > reimagine::MAX_KEPT {
+                    let pages: Vec<Option<usize>> =
+                        self.ai.results.iter().map(|r| self.app.files.iter().position(|f| *f == r.path)).collect();
+                    let Some(i) = upscale::page_to_drop(&pages, self.app.index) else { break };
+                    self.ai.results.remove(i);
+                }
+                self.choose_texture();
+            }
+            Event::Cancelled => {}
+            Event::Failed { id, error } => {
+                if id == 0 || current == Some(id) {
+                    self.ai.cancel();
+                    self.choose_texture();
+                    self.toast(format!("IA : {error}"));
+                }
+            }
+            Event::WorkerEnded { n, error } => {
+                if self.ai.worker_ended(n) && self.ai.job.is_some() {
+                    self.ai.cancel();
+                    self.choose_texture();
+                    self.toast(format!("IA : le processus s'est arrêté. {error}"));
+                }
+            }
+            Event::SetupProgress { value, text } => {
+                if self.ai.setup.is_some() {
+                    self.ai.setup = Some((value, text));
+                }
+            }
+            Event::SetupEnded(result) => {
+                self.ai.install_ended();
+                match result {
+                    Ok(()) => self.toast("IA installée : clic droit, Photo ou CG"),
+                    Err(e) => self.toast(format!("Installation : {e}")),
+                }
+                if self.ui.ai.is_some() {
+                    self.open_ai_window();
+                }
+            }
+        }
+        self.sync_ai();
     }
 
     /// AI upscaling state for the HUD (comic pages only).
@@ -923,6 +1122,35 @@ impl Viewer {
             }
             UiAction::OpenSettings => self.ui.open_settings(self.config, self.keys.as_ref().clone()),
             UiAction::ExposureReset => self.set_exposure(0.0),
+            UiAction::Redraw(style) => self.redraw_with_ai(style),
+            UiAction::RedrawCancel => {
+                self.ai.cancel();
+                self.choose_texture();
+                self.sync_ai();
+            }
+            UiAction::RedrawToggle => {
+                self.ai.show = !self.ai.show;
+                self.choose_texture();
+            }
+            UiAction::RedrawSave => self.save_redraw(),
+            UiAction::OpenAi => self.open_ai_window(),
+            UiAction::CloseAi => self.ui.ai = None,
+            UiAction::AiConfig(config) => self.set_ai_config(config),
+            UiAction::AiPickFolder => self.ai_dialog("Dossier de ComfyUI et des modèles", |d| {
+                d.pick_folder().map(reimagine::Event::FolderPicked)
+            }),
+            UiAction::AiPickCheckpoint => self.ai_dialog("Modèle SDXL (.safetensors)", |d| {
+                d.add_filter("Checkpoint", &["safetensors"]).pick_file().map(reimagine::Event::CheckpointPicked)
+            }),
+            UiAction::AiInstall => {
+                // Keep the folder shown in the window, even when it was only detected.
+                let saved = self.ai.config.save().map_err(|e| e.to_string());
+                if let Err(e) = saved.and_then(|()| self.ai.install()) {
+                    self.toast(format!("Installation : {e}"));
+                }
+                self.sync_ai();
+            }
+            UiAction::AiStopInstall => self.ai.stop_install(),
             UiAction::SaveSettings(mut new_config, keys) => {
                 if keys != *self.keys {
                     self.keys = Arc::new(keys.clone());
@@ -1048,6 +1276,8 @@ impl Viewer {
                 }
             }
             LoaderEvent::Notice(msg) => self.toast(msg),
+            LoaderEvent::Ai(event) => self.on_ai_event(event),
+            LoaderEvent::AiRequest { worker, id, request } => self.ai.send_request(worker, id, &request),
             LoaderEvent::Upscaled { path, model, gpu } => {
                 if self.upscale_wanted.as_ref() == Some(&path) {
                     self.upscale_wanted = None;
@@ -1140,6 +1370,12 @@ impl Viewer {
             comic: self.app.current_path.as_deref().is_some_and(cache::archive::is_virtual),
             upscale_available: self.upscale_available,
             upscale_state: self.upscale_state(),
+            redrawn: self
+                .app
+                .current_path
+                .as_ref()
+                .and_then(|p| self.ai.result(p))
+                .map(|r| (r.style, r.file.is_some(), self.ai.show)),
         }
     }
 
@@ -1315,6 +1551,7 @@ impl ApplicationHandler<LoaderEvent> for Viewer {
     /// Closing (Escape, middle click, double click): select the last image viewed
     /// in Explorer, if it differs from the one that was opened.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.ai.shutdown();
         // Reading position: a few KB, written before anything else (the process is ending).
         if self.record_reading()
             && let Some(h) = &self.history
