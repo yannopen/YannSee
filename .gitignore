@@ -10,3 +10,4 @@ config.toml
 /releases/
 # Neural network weights (downloaded / converted, never committed)
 /models/
+__pycache__/
