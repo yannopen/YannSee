@@ -46,6 +46,8 @@ YannSee downloads it from its publishers to a folder chosen by the user:
 * RealVisXL V5.0 (CreativeML Open RAIL++-M), https://huggingface.co/SG161222/RealVisXL_V5.0
 * ControlNet Union SDXL (Apache-2.0), https://huggingface.co/xinsir/controlnet-union-sdxl-1.0
 * SDXL VAE fp16 fix (MIT), https://huggingface.co/madebyollin/sdxl-vae-fp16-fix
+If the user already has them in ComfyUI, YannSee also uses Qwen-Image-Edit 2511 (https://huggingface.co/Qwen)
+and the ComfyUI-GGUF module (Apache-2.0, https://github.com/city96/ComfyUI-GGUF); it does not download them.
 
 --------------------------------------------------------------------------------
 Optional AI upscaling module (yannsee_upscale.dll and models\*.ysm)

@@ -1,11 +1,11 @@
-//! AI redraw of the current image as a photo or a CG render (SDXL + line guidance).
+//! AI redraw of the current image as a photo or a CG render (Qwen-Image-Edit, or SDXL + line guidance).
 //!
 //! YannSee drives a Python process (`ai/yannsee_ai.py`, embedded here) which uses a ComfyUI
 //! folder chosen by the user as a library. That folder is either an existing ComfyUI, used as it
 //! is, or one installed by `ai/setup.ps1` (also embedded). Nothing here runs at startup: the
 //! process starts at the first request and ends with YannSee, or after a few idle minutes.
 //!
-//! Settings: `ai.txt` in `%APPDATA%\YannSee` (folder, checkpoint).
+//! Settings: `ai.txt` in `%APPDATA%\YannSee` (folder, checkpoint: a Qwen-Image-Edit or SDXL file).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -56,7 +56,7 @@ impl Style {
 pub struct AiConfig {
     /// ComfyUI folder, or folder where YannSee installs it.
     pub folder: Option<PathBuf>,
-    /// SDXL checkpoint chosen by the user (`None`: automatic).
+    /// Model chosen by the user, Qwen-Image-Edit or SDXL (`None`: automatic).
     pub checkpoint: Option<PathBuf>,
 }
 
@@ -116,13 +116,15 @@ pub struct Status {
     pub missing: Vec<Model>,
     /// SDXL checkpoints found.
     pub checkpoints: Vec<PathBuf>,
+    /// Qwen-Image-Edit models that can be used (everything they need is there), smallest first.
+    pub qwen: Vec<PathBuf>,
     /// Free space of the drive, if known.
     pub free: Option<u64>,
 }
 
 impl Status {
     pub fn ready(&self) -> bool {
-        self.program.is_some() && self.missing.is_empty()
+        self.program.is_some() && (self.missing.is_empty() || !self.qwen.is_empty())
     }
 
     /// Bytes to download, and disk space needed.
@@ -161,7 +163,9 @@ pub fn inspect(config: &AiConfig) -> Status {
     let checkpoints: Vec<PathBuf> =
         safetensors(&models.join("checkpoints")).into_iter().filter(|p| is_sdxl(p)).collect();
     let has = |dir: &str| match dir {
-        "checkpoints" => !checkpoints.is_empty() || config.checkpoint.as_ref().is_some_and(|p| p.is_file()),
+        "checkpoints" => {
+            !checkpoints.is_empty() || config.checkpoint.as_ref().is_some_and(|p| p.is_file() && !is_qwen(p))
+        }
         _ => {
             let words = if dir == "vae" { ["sdxl", "fix"] } else { ["sdxl", "union"] };
             safetensors(&models.join(dir)).iter().any(|p| {
@@ -171,11 +175,57 @@ pub fn inspect(config: &AiConfig) -> Status {
         }
     };
     let missing = MODELS.into_iter().filter(|m| !has(m.dir)).collect();
-    Status { program, missing, checkpoints, free: free_space(folder) }
+    let qwen = qwen_models(&models);
+    Status { program, missing, checkpoints, qwen, free: free_space(folder) }
 }
 
-/// `.safetensors` files of a folder and its subfolders, sorted.
+/// Qwen-Image-Edit model? Same rule as `is_qwen` in ai/yannsee_ai.py.
+pub fn is_qwen(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.contains("qwen") && name.contains("edit")
+}
+
+/// Usable Qwen-Image-Edit models: the parts below are looked up by the same words in the worker.
+fn qwen_models(models: &Path) -> Vec<PathBuf> {
+    const PARTS: [(&str, &[&str]); 3] = [
+        ("loras", &["qwen", "edit", "lightning", "4step"]),
+        ("text_encoders", &["qwen_2.5_vl"]),
+        ("vae", &["qwen_image_vae"]),
+    ];
+    let complete = PARTS.iter().all(|(dir, words)| {
+        safetensors(&models.join(dir)).iter().any(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            words.iter().all(|w| name.contains(w))
+        })
+    });
+    if !complete {
+        return Vec::new();
+    }
+    // A .gguf file needs the ComfyUI-GGUF module.
+    let module = |dir: &Path| dir.join("ComfyUI-GGUF\\nodes.py").is_file();
+    let gguf = module(&models.join("yannsee")) || models.parent().is_some_and(|c| module(&c.join("custom_nodes")));
+    let mut found: Vec<PathBuf> = ["diffusion_models", "unet"]
+        .iter()
+        .flat_map(|dir| {
+            let dir = models.join(dir);
+            let mut files = files_with(&dir, "safetensors");
+            if gguf {
+                files.extend(files_with(&dir, "gguf"));
+            }
+            files
+        })
+        .filter(|p| is_qwen(p))
+        .collect();
+    found.sort_by_key(|p| std::fs::metadata(p).map_or(u64::MAX, |m| m.len()));
+    found
+}
+
 fn safetensors(dir: &Path) -> Vec<PathBuf> {
+    files_with(dir, "safetensors")
+}
+
+/// Files of a folder and its subfolders with this extension, sorted.
+fn files_with(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut todo = vec![(dir.to_path_buf(), 0)];
     while let Some((d, depth)) = todo.pop() {
@@ -183,7 +233,7 @@ fn safetensors(dir: &Path) -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() && depth < 3 {
                 todo.push((p, depth + 1));
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("safetensors")) {
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case(extension)) {
                 out.push(p);
             }
         }
@@ -208,7 +258,7 @@ pub fn is_sdxl(path: &Path) -> bool {
     text.contains("conditioner.embedders.1.model.") && text.contains("model.diffusion_model.input_blocks.")
 }
 
-/// Checkpoint used when the user has not chosen one: a photo-like variant if there is one (it
+/// SDXL checkpoint used when there is no Qwen-Image-Edit and no choice of the user: a photo-like variant if there is one (it
 /// does better than the SDXL base for both styles).
 fn automatic(checkpoints: &[PathBuf]) -> Option<PathBuf> {
     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -364,7 +414,10 @@ impl Ai {
         let status = inspect(&self.config);
         let Some((comfy, python)) = status.program else { return Err("ComfyUI introuvable".into()) };
         let checkpoint = self.config.checkpoint.clone().filter(|p| p.is_file());
-        let checkpoint = checkpoint.or_else(|| automatic(&status.checkpoints)).ok_or("aucun modèle SDXL")?;
+        let checkpoint = checkpoint
+            .or_else(|| status.qwen.first().cloned())
+            .or_else(|| automatic(&status.checkpoints))
+            .ok_or("aucun modèle")?;
         self.count += 1;
         let id = self.count;
         let dir = work_dir();
@@ -672,6 +725,23 @@ mod tests {
         assert!(s.program.is_some() && !s.ready());
         assert_eq!(s.checkpoints.len(), 1);
         assert_eq!(s.missing.iter().map(|m| m.dir).collect::<Vec<_>>(), ["controlnet"]);
+        // Qwen-Image-Edit complete: ready even without the SDXL parts.
+        let models = comfy.join("models");
+        for (d, name) in [
+            ("unet", "qwen_image_edit_2511-Q4_K.gguf"),
+            ("loras", "Qwen-Image-Edit-2511-Lightning-4steps-V1.0.safetensors"),
+            ("text_encoders", "qwen_2.5_vl_7b_fp8_scaled.safetensors"),
+            ("vae", "qwen_image_vae.safetensors"),
+        ] {
+            assert!(!inspect(&config).ready());
+            std::fs::create_dir_all(models.join(d)).unwrap();
+            std::fs::write(models.join(d).join(name), "").unwrap();
+        }
+        assert!(!inspect(&config).ready()); // .gguf without the module that reads it
+        std::fs::create_dir_all(models.join("yannsee\\ComfyUI-GGUF")).unwrap();
+        std::fs::write(models.join("yannsee\\ComfyUI-GGUF\\nodes.py"), "").unwrap();
+        let s = inspect(&config);
+        assert!(s.ready() && s.qwen.len() == 1 && s.checkpoints.len() == 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

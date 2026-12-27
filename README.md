@@ -60,13 +60,16 @@ sur la nouvelle ; une même action peut avoir plusieurs touches).
 
 * **Exposition** (EXR, HDR, RAW) : `Ctrl +` / `Ctrl -` éclaircit ou assombrit par pas d'un demi-diaphragme ; la valeur
   reste d'une image à l'autre et s'affiche dans le HUD.
-* **Redessiner en photo ou en CG** (clic droit → *AI redraw*, facultatif) : l'image est redessinée par SDXL, guidé par
-  le trait du dessin. Une page de BD est traitée case par case (les cases s'affichent au fur et à mesure) et ses bulles
+* **Redessiner en photo ou en CG** (clic droit → *AI redraw*, facultatif) : l'image est redessinée par
+  **Qwen-Image-Edit 2511** s'il est installé (le plus fidèle au dessin), sinon par SDXL guidé par le trait. Une page de BD est traitée case par case (les cases s'affichent au fur et à mesure) et ses bulles
   d'origine sont remises en place. Le même menu montre l'original, relance une autre version ou enregistre le résultat ;
   le fichier d'origine n'est jamais modifié. Demande une carte NVIDIA (8 Go de mémoire vidéo ou plus).
   Au premier usage, choisissez un dossier : un **ComfyUI** déjà installé est utilisé tel quel ; sinon YannSee y
   installe le nécessaire (environ 13 Go à télécharger, 17 Go sur le disque) après votre accord. *AI settings…* permet
-  de choisir une autre variante de SDXL (RealVisXL, Juggernaut, DreamShaper XL, Pony…).
+  de choisir le modèle : Qwen-Image-Edit ou une variante de SDXL (RealVisXL, Juggernaut, DreamShaper XL, Pony…).
+  Qwen-Image-Edit n'est pas téléchargé par YannSee : il est utilisé si le dossier `models` de ComfyUI contient le modèle
+  (`diffusion_models` ou `unet`, nom avec « qwen » et « edit », `.safetensors` ou `.gguf`), le LoRA *Lightning 4steps*
+  (`loras`), `qwen_2.5_vl_7b…` (`text_encoders`) et `qwen_image_vae` (`vae`). Un `.gguf` demande le module ComfyUI-GGUF.
 * **BD** (`.cbr`, `.cbz`) : l'archive s'ouvre sur sa première page. La molette fait défiler une page plus haute que
   l'écran, puis passe à la suivante en bas (à la précédente en haut) ; les flèches tournent les pages.
 * **Agrandissement IA des BD** (clic droit → *AI upscale*, facultatif) : au-delà de 100 %, une page de BD est
@@ -105,7 +108,7 @@ Une ancienne version les gardait à côté de l'exe : ils y sont encore lus tant
 |---|---|
 | `config.toml` | Réglages : `max_ram_mb` (budget du cache, défaut 2048), `select_in_explorer` (défaut `true`), `windowed` (mode fenêtré, défaut `false`), `fit` (`page`, `width` ou `height`), `keep_zoom`, `remember_page` |
 | `shortcuts.txt` | Raccourcis clavier modifiés |
-| `ai.txt` | *AI redraw* : dossier de ComfyUI et des modèles, modèle SDXL choisi |
+| `ai.txt` | *AI redraw* : dossier de ComfyUI et des modèles, modèle choisi (Qwen-Image-Edit ou SDXL) |
 | `basket.txt` | Contenu du Basket (un chemin par ligne) |
 | `history.txt` | Dernière page lue de chaque BD (nom haché, page) |
 | `default.vlut` | LUT chargée au démarrage (facultatif, aussi accepté à côté de l'exe) — voir `VLUT_SPEC.md` et `tools/bake_vlut.py` |

@@ -1,4 +1,5 @@
-"""YannSee AI worker: redraws an image as a photo or a CG render (SDXL + line guidance).
+"""YannSee AI worker: redraws an image as a photo or a CG render, with Qwen-Image-Edit (follows an
+instruction, keeps the characters) or SDXL + line guidance. The model file given chooses the method.
 
 Runs with the Python of a ComfyUI folder and uses ComfyUI as a library (no server, no web UI);
 nothing is written into that folder. Started by YannSee (src/reimagine.rs):
@@ -50,6 +51,22 @@ STYLES = {
 # less guidance invents content, less denoise keeps the drawn look.
 DENOISE, CONTROL, CONTROL_END = 0.85, 0.8, 0.8
 
+# Qwen-Image-Edit: instruction, then what must not change. 4 steps thanks to the Lightning LoRA.
+QWEN = {
+    "photo": "Transform this comic drawing into a realistic photograph, a live-action film still with real people, "
+    "real skin, real fabric, natural light. Remove all ink outlines.",
+    "cg": "Transform this comic drawing into a high-end 3D animated movie still, stylized 3D characters, soft global "
+    "illumination, detailed materials. Remove all ink outlines.",
+}
+# Tuned on comic panels: "speech balloon" makes the model invent some, "dark-skinned" darkens everybody.
+QWEN_KEEP = (
+    " Keep exactly the same framing, composition and poses. Each person keeps their own age, face, hair and clothes. "
+    "Keep all colours and the same background. Match every person's skin tone to the drawing: brown skin stays brown, "
+    "light skin stays light. Keep the lettering that is already drawn, where it is. Do not write anything else."
+)
+QWEN_SHIFT = 3.1
+VAE_ROOM = 5e9  # bytes
+
 IDLE_SECONDS = 300
 
 _real_stdout = sys.stdout
@@ -76,6 +93,67 @@ def find_file(folders, accept):
                 if accept(name.lower()):
                     return os.path.join(root, name)
     return None
+
+
+def is_qwen(path):
+    """Qwen-Image-Edit model? Same rule as `is_qwen` in src/reimagine.rs."""
+    name = os.path.basename(path).lower()
+    return "qwen" in name and "edit" in name
+
+
+def load_gguf(path, comfy_dir):
+    """Loads a .gguf image model with the ComfyUI-GGUF node, from custom_nodes or models\\yannsee."""
+    import importlib
+    import importlib.util
+    import types
+
+    extra = os.path.join(comfy_dir, "models", "yannsee")  # set up by YannSee, invisible to ComfyUI
+    folders = [os.path.join(comfy_dir, "custom_nodes", "ComfyUI-GGUF"), os.path.join(extra, "ComfyUI-GGUF")]
+    folder = next((f for f in folders if os.path.isfile(os.path.join(f, "nodes.py"))), None)
+    if not folder:
+        raise RuntimeError("module ComfyUI-GGUF absent (nécessaire pour un modèle .gguf)")
+    if importlib.util.find_spec("gguf") is None:
+        sys.path.append(extra)
+    import gguf
+
+    if "yannsee_gguf" not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            "yannsee_gguf", os.path.join(folder, "__init__.py"), submodule_search_locations=[folder]
+        )
+        sys.modules["yannsee_gguf"] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        nodes_gguf = importlib.import_module("yannsee_gguf.nodes")
+        convert = importlib.import_module("yannsee_gguf.tools.convert")
+        read, detect = nodes_gguf.gguf_sd_loader, convert.detect_arch
+
+        def detect_arch(keys):
+            """Some Qwen files do not name their architecture."""
+            if "txt_norm.weight" in keys and "transformer_blocks.0.attn.add_q_proj.weight" in keys:
+                return types.SimpleNamespace(arch="qwen_image")
+            return detect(keys)
+
+        def reader(file, *args, **kwargs):
+            """Some files also quantize 1-D weights, which the node does not expect: give them back plain."""
+            import torch
+
+            found = read(file, *args, **kwargs)
+            sd = found[0] if isinstance(found, tuple) else found
+            for t in gguf.GGUFReader(file).tensors:
+                if t.name.endswith("norm.weight") and len(t.shape) == 1 and t.tensor_type.name.startswith("Q"):
+                    if t.name in sd and t.shape[0] > 0:
+                        sd[t.name] = torch.from_numpy(gguf.quants.dequantize(t.data, t.tensor_type).copy()).flatten()
+            return found
+
+        convert.detect_arch, nodes_gguf.gguf_sd_loader = detect_arch, reader
+    import folder_paths
+
+    # The node takes a file name: resolve it to the file asked for.
+    full = folder_paths.get_full_path
+    folder_paths.get_full_path = lambda kind, name: path if name == path else full(kind, name)
+    try:
+        return sys.modules["yannsee_gguf"].NODE_CLASS_MAPPINGS["UnetLoaderGGUF"]().load_unet(path)[0]
+    finally:
+        folder_paths.get_full_path = full
 
 
 def line_map(img):
@@ -242,13 +320,101 @@ class Engine:
             self.unet, self.clip, self.vae = unet, clip, vae
             self.checkpoint = checkpoint
 
+    def load_qwen(self, path):
+        """Qwen-Image-Edit: image model + Lightning LoRA, text encoder that sees the image, VAE."""
+        if self.checkpoint == path:
+            return
+        import comfy.sd
+        from comfy_extras.nodes_model_advanced import ModelSamplingAuraFlow
+
+        def need(folder, what, *words):
+            found = find_file(
+                [os.path.join(self.models, folder)],
+                lambda n: n.endswith(".safetensors") and all(w in n for w in words),
+            )
+            if not found:
+                raise RuntimeError(f"{what} absent (models\\{folder})")
+            return found
+
+        lora = need("loras", "accélérateur Qwen Lightning 4 étapes", "qwen", "edit", "lightning", "4step")
+        encoder = need("text_encoders", "encodeur de texte Qwen 2.5 VL 7B", "qwen_2.5_vl")
+        vae = need("vae", "VAE Qwen", "qwen_image_vae")
+        progress("Chargement de " + os.path.basename(path), 0.02)
+        self.unet = self.clip = self.vae = self.control = self.checkpoint = None
+        self.mm.unload_all_models()
+        self.mm.soft_empty_cache()
+        with self.torch.inference_mode():
+            gguf_file = path.lower().endswith(".gguf")
+            unet = load_gguf(path, self.dir) if gguf_file else comfy.sd.load_diffusion_model(path)
+            weights = self.utils.load_torch_file(lora, safe_load=True)
+            unet = comfy.sd.load_lora_for_models(unet, None, weights, 1.0, 0)[0]
+            self.unet = ModelSamplingAuraFlow().patch_aura(unet, QWEN_SHIFT)[0]
+            self.clip = comfy.sd.load_clip([encoder], clip_type=comfy.sd.CLIPType.QWEN_IMAGE)
+            self.vae = comfy.sd.VAE(sd=self.utils.load_torch_file(vae))
+        self.checkpoint = path
+
+    def prepare_qwen(self, parts, text):
+        """What the panels need before drawing, one step at a time for all of them: the text encoder (9 GB),
+        the VAE and the image model would otherwise take each other's place in video memory at every panel."""
+        import node_helpers
+        import numpy as np
+        from comfy_extras.nodes_qwen import TextEncodeQwenImageEditPlus
+        from PIL import Image
+
+        what = "Lecture des cases" if len(parts) > 1 else "Lecture de l'image"
+        ready = []
+        with self.torch.inference_mode():
+            for n, img in enumerate(parts):
+                self.mm.throw_exception_if_processing_interrupted()
+                progress(what, 0.05 + 0.04 * n / len(parts))
+                k = (MAX_PIXELS / (img.width * img.height)) ** 0.5
+                w, h = max(448, round(img.width * k / 16) * 16), max(448, round(img.height * k / 16) * 16)
+                pixels = np.asarray(img.resize((w, h), Image.LANCZOS), np.float32) / 255.0
+                pixels = self.torch.from_numpy(pixels)[None]
+                ready.append((TextEncodeQwenImageEditPlus.execute(self.clip, text, None, pixels)[0], pixels))
+            for n, (pos, pixels) in enumerate(ready):
+                self.mm.throw_exception_if_processing_interrupted()
+                self.make_room()
+                # The reference has exactly the size of the result: otherwise the framing drifts.
+                latent = self.vae.encode(pixels)
+                keep = {"reference_latents": [latent], "reference_latents_method": "index_timestep_zero"}
+                ready[n] = node_helpers.conditioning_set_values(pos, keep), latent
+        return ready
+
+    def make_room(self):
+        """Video memory for the Qwen VAE: ComfyUI underestimates it, which can block an 8 GB card."""
+        self.mm.free_memory(VAE_ROOM, self.mm.get_torch_device())
+
+    def redraw_qwen(self, img, ready, req, seed, report):
+        import numpy as np
+        from PIL import Image
+
+        torch, nodes = self.torch, self.nodes
+        pos, latent = ready
+        with torch.inference_mode():
+            neg = nodes.ConditioningZeroOut().zero_out(pos)[0]
+            self.utils.set_progress_bar_global_hook(lambda v, total, *_, **__: report(0.9 * v / max(total, 1)))
+            try:
+                out = nodes.common_ksampler(
+                    self.unet, seed, req.get("steps") or 4, req.get("cfg") or 1.0, "euler", "simple", pos, neg,
+                    {"samples": torch.zeros_like(latent)},
+                )[0]
+            finally:
+                self.utils.set_progress_bar_global_hook(None)
+            self.make_room()
+            pixels = self.vae.decode(out["samples"])
+            pixels = pixels.reshape(-1, *pixels.shape[-3:])[0]
+        pixels = (pixels.float().cpu().numpy().clip(0, 1) * 255 + 0.5).astype(np.uint8)
+        return keep_colours(Image.fromarray(pixels), img, 0.4)
+
     def run(self, req):
         from PIL import Image
 
         torch, nodes = self.torch, self.nodes
         style = STYLES[req["style"]]
         name = os.path.basename(req["checkpoint"]).lower()
-        self.load(req["checkpoint"])
+        qwen = is_qwen(name)
+        (self.load_qwen if qwen else self.load)(req["checkpoint"])
 
         positive, negative = style["positive"], style["negative"]
         if "pony" in name:
@@ -259,7 +425,7 @@ class Engine:
 
         page = Image.open(req["input"]).convert("RGB")
         w0, h0 = page.size
-        progress("Recherche des cases", 0.1)
+        progress("Recherche des cases", 0.04 if qwen else 0.1)
         panels = find_panels(page) if req.get("panels", True) else [((0, 0, w0, h0), None)]
         # One scale for the whole page, so that every panel gets about enough pixels.
         areas = sorted((x1 - x0) * (y1 - y0) for (x0, y0, x1, y1), _ in panels)
@@ -270,9 +436,19 @@ class Engine:
         balloons = find_balloons(page).resize(size, Image.BILINEAR) if req.get("comic") or panels[0][1] else None
         result = page_big.copy()
 
-        with torch.inference_mode():
-            enc = nodes.CLIPTextEncode()
-            cond = enc.encode(self.clip, positive)[0], enc.encode(self.clip, negative)[0]
+        parts = []
+        for box, mask in panels:
+            part = page.crop(box)
+            if mask:  # neighbours inside the box: blank
+                part = Image.composite(part, Image.new("RGB", part.size, "white"), mask.crop(box))
+            parts.append(part)
+        if qwen:
+            text = (req.get("prompt") or QWEN[req["style"]]) + QWEN_KEEP
+            ready = self.prepare_qwen(parts, text)
+        else:
+            with torch.inference_mode():
+                enc = nodes.CLIPTextEncode()
+                cond = enc.encode(self.clip, positive)[0], enc.encode(self.clip, negative)[0]
         started = time.time()
         for n, (box, mask) in enumerate(panels):
 
@@ -283,10 +459,11 @@ class Engine:
                 progress(text, 0.1 + 0.88 * done, left if done > 0.02 else None)
 
             report(0.0)
-            part = page.crop(box)
-            if mask:  # neighbours inside the box: blank
-                part = Image.composite(part, Image.new("RGB", part.size, "white"), mask.crop(box))
-            drawn = self.redraw(part, cond, req, name, int(req.get("seed") or 1) + n, report)
+            seed = int(req.get("seed") or 1) + n
+            if qwen:
+                drawn = self.redraw_qwen(parts[n], ready[n], req, seed, report)
+            else:
+                drawn = self.redraw(parts[n], cond, req, name, seed, report)
             x0, y0, x1, y1 = (round(v * k) for v in box)
             drawn = drawn.resize((x1 - x0, y1 - y0), Image.LANCZOS)
             result.paste(drawn, (x0, y0), mask and mask.crop(box).resize(drawn.size, Image.BILINEAR))
@@ -352,7 +529,11 @@ def execute(engine, req):
         import traceback
 
         traceback.print_exc(file=sys.stderr)
-        emit("error", rid, f"{e}" or type(e).__name__)
+        emit("error", rid, f"{e}".strip().split("\n")[0] or type(e).__name__)
+        try:
+            engine.torch.cuda.synchronize()
+        except Exception:  # the card stays blocked for this process: YannSee starts a new one next time
+            os._exit(1)
 
 
 def serve(engine):

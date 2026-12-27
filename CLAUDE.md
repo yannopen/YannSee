@@ -1,8 +1,8 @@
 # CLAUDE.md — Architecture & Spécifications Techniques de YannSee
 
-> État au 2026-12-26 : utilisée au quotidien (Windows 11). Depuis les phases 1-2 : mode fenêtré, BD `.cbr`/`.cbz`,
+> État au 2026-12-27 : utilisée au quotidien (Windows 11). Depuis les phases 1-2 : mode fenêtré, BD `.cbr`/`.cbz`,
 > Fit width/height, défilement doux, réglages dans `%APPDATA%`, agrandissement IA facultatif (`upscale/`, §10).
-> Version `Cargo.toml` 0.5.0 (redessin IA photo / CG, raccourcis modifiables, exposition), pas publiée sur GitHub.
+> Version `Cargo.toml` 0.6.0 (redessin IA avec Qwen-Image-Edit, raccourcis modifiables, exposition), pas publiée sur GitHub.
 > Dépôt public : <https://github.com/yannopen/YannSee> (`main`). Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
 
 ## 1. Vision & Philosophie du Projet
@@ -257,7 +257,7 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   **`--no-registry`** (obligatoire pour tester ailleurs que chez l'utilisateur : pas d'association, pas de clé).
   Testé le 2026-12-18, puis le 2026-12-26 pour la 0.5.0 (dossier de test, `--no-registry`) : 7 fichiers identiques, IA trouvée dans `models\`,
   désinstallation complète ; la partie registre n'est vérifiable que par une vraie installation.
-  À la demande de l'utilisateur, `latest release\YannSee-setup-0.5.0.exe` (2026-12-26, non publié sur GitHub) à côté
+  À la demande de l'utilisateur, `latest release\YannSee-setup-0.6.0.exe` (2026-12-27, non publié sur GitHub) à côté
   du `yannsee.exe` v0.3.0.
 - **Publier une version** (≤ v0.3.0) : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, \~8 Mo) joint à une release GitHub
   (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.3.0 le 2026-12-18 : BD `.cbr` / `.cbz` et réglages dans `%APPDATA%` ; pas de v0.2.1 publiée). L'exe n'est jamais committé dans le dépôt.
@@ -325,22 +325,33 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   Rendu : traits nets, couleurs moins aplaties qu'Anime 6B, meilleur compromis pour les BD aquarellées.
 - **Pistes** : f16 (`SHADER_F16`, ~2x), variante `realesr-general-wdn-x4v3` (moins débruitée, garde le grain).
 
-## 11. Redessin IA photo / CG (`src/reimagine.rs`, `ai/`, 2026-12-26)
+## 11. Redessin IA photo / CG (`src/reimagine.rs`, `ai/`, 2026-12-26 ; Qwen le 2026-12-27)
 
-- **But** : clic droit → *AI redraw* → *Photo* / *CG* sur toute image : SDXL img2img + ControlNet Union (lineart).
+- **But** : clic droit → *AI redraw* → *Photo* / *CG* sur toute image : Qwen-Image-Edit 2511 s'il est complet,
+  sinon SDXL img2img + ControlNet Union (lineart).
   Aussi `yannsee <image> --redraw photo|cg` (pratique pour tester). Rien au démarrage de YannSee.
 - **Processus** : YannSee lance `python yannsee_ai.py --comfy <dossier> --serve` ; ComfyUI est utilisé **comme
   bibliothèque** (pas de serveur ni de port) et son dossier n'est jamais modifié. Lignes séparées par des tabulations
   sur stdin / stdout (protocole en tête du script). Il s'arrête avec YannSee (fin de stdin) ou après 5 min d'inactivité
   (rend la mémoire vidéo). Fichiers temporaires : `%TEMP%\YannSee-ai-<pid>\` (`worker.log` en cas d'erreur).
-- **Méthode** : cases trouvées en suivant le blanc de la page depuis les bords (`find_panels`), une case à la fois à
+- **Qwen-Image-Edit** (`load_qwen`, `prepare_qwen`, `redraw_qwen`) : modèle de retouche sur consigne, 4 étapes (LoRA
+  Lightning), bien meilleur que SDXL (âge, vêtements, décor gardés). Reconnu au nom (`is_qwen`, même règle en Rust et en
+  Python) ; `.gguf` lu avec ComfyUI-GGUF (`custom_nodes` ou `models\yannsee`, avec le paquet `gguf`). Points vérifiés :
+  référence encodée **à la taille exacte du résultat** (sinon le cadrage dérive et les bulles recollées se dédoublent) ;
+  écrire « speech balloon » dans la consigne en fait inventer ; citer la peau foncée assombrit tout le monde ;
+  encodeur de texte, VAE puis modèle passent **chacun pour toutes les cases** et `make_room` libère 5 Go avant le VAE
+  (sinon « out of memory » CUDA qui bloque le processus sur 8 Go ; dans ce cas il s'arrête et YannSee en relance un).
+  RTX 3080 8 Go : ~34 s par case, page de 8 cases 5 min 11 s.
+- **Méthode SDXL** : cases trouvées en suivant le blanc de la page depuis les bords (`find_panels`), une case à la fois à
   ~1 Mpx ; image de départ sans l'encre (`remove_ink`), denoise 0,85, guidage 0,8 jusqu'à 80 % des étapes ; couleurs
   larges de l'original rendues (`keep_colours`) ; bulles d'origine recollées (`find_balloons`). Page entière d'un coup :
   le résultat reste une BD. Guidage plus faible : contenu inventé. SDXL de base : nettement moins bon qu'une variante photo.
 - **Dossier** (`ai.txt`) : un ComfyUI existant (`.venv`, `venv` ou `python_embeded`) est utilisé tel quel ; sinon
   `setup.ps1` installe tout dans le dossier choisi (uv, Python 3.12, ComfyUI et PyTorch cu130 de versions fixées, modèles
   vérifiés par SHA-256, reprise après coupure), après un clic sur le bouton qui annonce la taille. Modèle automatique :
-  variante photo si présente ; les checkpoints SDXL sont reconnus à l'en-tête du fichier.
+  Qwen le plus petit, sinon variante photo de SDXL ; les checkpoints SDXL sont reconnus à l'en-tête du fichier.
+  `setup.ps1` n'installe que SDXL. Bruit coloré partout = fichier de modèle abîmé (vu le 2026-12-27 : bonne taille,
+  mauvais SHA-256).
 - **Sur ce PC** : ne rien télécharger, utiliser `C:\comfyui` (demande de l'utilisateur).
 - **Limites** : visages et vêtements varient d'une case à l'autre ; onomatopées dessinées parfois déformées.
 

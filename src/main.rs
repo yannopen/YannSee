@@ -900,10 +900,10 @@ impl Viewer {
                 self.set_ai_config(reimagine::AiConfig { folder: Some(folder), ..self.ai.config.clone() });
             }
             Event::CheckpointPicked(file) => {
-                if reimagine::is_sdxl(&file) {
+                if reimagine::is_qwen(&file) || reimagine::is_sdxl(&file) {
                     self.set_ai_config(reimagine::AiConfig { checkpoint: Some(file), ..self.ai.config.clone() });
                 } else {
-                    self.toast(format!("{} n'est pas un modèle SDXL complet", file_name(&file)));
+                    self.toast(format!("{} n'est ni Qwen-Image-Edit, ni un modèle SDXL complet", file_name(&file)));
                 }
             }
             Event::Progress { value, left, text } => {
@@ -1139,8 +1139,8 @@ impl Viewer {
             UiAction::AiPickFolder => self.ai_dialog("Dossier de ComfyUI et des modèles", |d| {
                 d.pick_folder().map(reimagine::Event::FolderPicked)
             }),
-            UiAction::AiPickCheckpoint => self.ai_dialog("Modèle SDXL (.safetensors)", |d| {
-                d.add_filter("Checkpoint", &["safetensors"]).pick_file().map(reimagine::Event::CheckpointPicked)
+            UiAction::AiPickCheckpoint => self.ai_dialog("Modèle Qwen-Image-Edit ou SDXL", |d| {
+                d.add_filter("Modèle", &["safetensors", "gguf"]).pick_file().map(reimagine::Event::CheckpointPicked)
             }),
             UiAction::AiInstall => {
                 // Keep the folder shown in the window, even when it was only detected.

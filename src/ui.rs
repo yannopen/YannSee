@@ -451,7 +451,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         }
                     }
                     ui.separator();
-                    ui.label(RichText::new("AI redraw (SDXL)").color(DIM));
+                    ui.label(RichText::new("AI redraw").color(DIM));
                     let idle = st.ai_busy.is_none() && info.full_size.is_some();
                     for style in [Style::Photo, Style::Cg] {
                         let again = info.redrawn.is_some_and(|(s, _, _)| s == style);
@@ -681,7 +681,7 @@ fn ai_window(
         .resizable(false)
         .show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.label("Redessine l'image en photo ou en image de synthèse, avec SDXL guidé par le trait.");
+            ui.label("Redessine l'image en photo ou en image de synthèse, avec Qwen-Image-Edit ou SDXL.");
             ui.label(RichText::new("Carte NVIDIA nécessaire (8 Go de mémoire vidéo ou plus).").color(DIM));
             ui.separator();
             ui.label("Dossier de ComfyUI et des modèles :");
@@ -697,7 +697,7 @@ fn ai_window(
                     Some((comfy, _)) => format!("ComfyUI trouvé : {}", comfy.display()),
                     None => "ComfyUI absent de ce dossier : il sera installé (avec Python et PyTorch).".into(),
                 });
-                for m in &status.missing {
+                for m in status.missing.iter().filter(|_| !status.ready()) {
                     ui.label(RichText::new(format!("À télécharger : {}, {}", m.label, gb(m.bytes))).color(DIM));
                 }
                 if status.ready() {
@@ -723,14 +723,14 @@ fn ai_window(
                 );
             }
             ui.separator();
-            ui.label("Modèle SDXL (checkpoint) :");
+            ui.label("Modèle :");
             let name = |p: &std::path::Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let current = config.checkpoint.as_ref().map_or("Automatique".into(), |p| name(p));
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("checkpoint").width(320.0).selected_text(current).show_ui(ui, |ui| {
                     let mut choice = config.checkpoint.clone();
                     ui.selectable_value(&mut choice, None, "Automatique");
-                    for p in &status.checkpoints {
+                    for p in status.qwen.iter().chain(&status.checkpoints) {
                         ui.selectable_value(&mut choice, Some(p.clone()), name(p));
                     }
                     if choice != config.checkpoint {
@@ -742,8 +742,10 @@ fn ai_window(
                 }
             });
             ui.label(
-                RichText::new("Toute variante de SDXL convient (RealVisXL, Juggernaut, DreamShaper XL, Pony…).")
-                    .color(DIM),
+                RichText::new(
+                    "Automatique : Qwen-Image-Edit s'il est là (le plus fidèle au dessin), sinon une variante photo de SDXL.",
+                )
+                .color(DIM),
             );
             ui.add_space(6.0);
             if ui.button("Fermer").clicked() {
