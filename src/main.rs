@@ -315,6 +315,7 @@ impl Viewer {
 
     fn show(&mut self, path: PathBuf) {
         self.ui.resume = None;
+        self.ui.note_for = None;
         if let Some(w) = &self.window {
             w.set_title(&format!("{} — YannSee", display_name(&path)));
         }
@@ -800,7 +801,8 @@ impl Viewer {
             return;
         }
         let (uploader, max) = (r.uploader(), r.max_texture_dim());
-        if let Err(e) = self.ai.start(path, style, self.exposure, uploader, max) {
+        let note = self.ui.notes.get(&path).cloned().unwrap_or_default();
+        if let Err(e) = self.ai.start(path, style, &note, self.exposure, uploader, max) {
             self.toast(format!("IA : {e}"));
         }
         self.sync_ai();
@@ -1123,6 +1125,7 @@ impl Viewer {
             UiAction::OpenSettings => self.ui.open_settings(self.config, self.keys.as_ref().clone()),
             UiAction::ExposureReset => self.set_exposure(0.0),
             UiAction::Redraw(style) => self.redraw_with_ai(style),
+            UiAction::OpenNote => self.ui.note_for = self.app.current_path.clone(),
             UiAction::RedrawCancel => {
                 self.ai.cancel();
                 self.choose_texture();

@@ -2,7 +2,7 @@
 
 > État au 2026-12-27 : utilisée au quotidien (Windows 11). Depuis les phases 1-2 : mode fenêtré, BD `.cbr`/`.cbz`,
 > Fit width/height, défilement doux, réglages dans `%APPDATA%`, agrandissement IA facultatif (`upscale/`, §10).
-> Version `Cargo.toml` 0.6.0 (redessin IA avec Qwen-Image-Edit, raccourcis modifiables, exposition), pas publiée sur GitHub.
+> Version `Cargo.toml` 0.7.0 (redessin IA avec Qwen-Image-Edit et consignes, raccourcis modifiables, exposition), pas publiée sur GitHub.
 > Dépôt public : <https://github.com/yannopen/YannSee> (`main`). Utilisation : `README.md`. Format des LUT : `VLUT_SPEC.md`. Portage macOS : `docs/PORTAGE_MAC.md`.
 
 ## 1. Vision & Philosophie du Projet
@@ -257,7 +257,7 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   **`--no-registry`** (obligatoire pour tester ailleurs que chez l'utilisateur : pas d'association, pas de clé).
   Testé le 2026-12-18, puis le 2026-12-26 pour la 0.5.0 (dossier de test, `--no-registry`) : 7 fichiers identiques, IA trouvée dans `models\`,
   désinstallation complète ; la partie registre n'est vérifiable que par une vraie installation.
-  À la demande de l'utilisateur, `latest release\YannSee-setup-0.6.0.exe` (2026-12-27, non publié sur GitHub) à côté
+  À la demande de l'utilisateur, `latest release\YannSee-setup-0.7.0.exe` (2026-12-27, non publié sur GitHub) à côté
   du `yannsee.exe` v0.3.0.
 - **Publier une version** (≤ v0.3.0) : zip de `yannsee.exe` + `LICENSE` + `NOTICE` (`YannSee-vX.Y.Z-windows-x64.zip`, \~8 Mo) joint à une release GitHub
   (tag `vX.Y.Z`, version de `Cargo.toml` à jour ; v0.1.0 le 2026-11-27, v0.2.0 le 2026-12-09 : mode fenêtré ; v0.3.0 le 2026-12-18 : BD `.cbr` / `.cbz` et réglages dans `%APPDATA%` ; pas de v0.2.1 publiée). L'exe n'est jamais committé dans le dépôt.
@@ -338,10 +338,15 @@ copie de l'exe, ne jamais écrire dans le vrai dossier de l'utilisateur).
   Lightning), bien meilleur que SDXL (âge, vêtements, décor gardés). Reconnu au nom (`is_qwen`, même règle en Rust et en
   Python) ; `.gguf` lu avec ComfyUI-GGUF (`custom_nodes` ou `models\yannsee`, avec le paquet `gguf`). Points vérifiés :
   référence encodée **à la taille exacte du résultat** (sinon le cadrage dérive et les bulles recollées se dédoublent) ;
-  écrire « speech balloon » dans la consigne en fait inventer ; citer la peau foncée assombrit tout le monde ;
+  écrire « speech balloon » dans la consigne en fait inventer ; parler de couleur de peau brunit tout le monde (phrase retirée en 0.7.0) ;
   encodeur de texte, VAE puis modèle passent **chacun pour toutes les cases** et `make_room` libère 5 Go avant le VAE
   (sinon « out of memory » CUDA qui bloque le processus sur 8 Go ; dans ce cas il s'arrête et YannSee en relance un).
   RTX 3080 8 Go : ~34 s par case, page de 8 cases 5 min 11 s.
+- **Consignes** (menu *Prompt…*, `UiState::note_for` / `notes`, `read_note` en Python, 2026-12-27) : texte gardé par image
+  jusqu'à la fermeture, envoyé à chaque redessin de cette image. « case 5 : … » / « cases 2, 5 : … » = ces cases
+  seulement (ordre de `find_panels`) ; s'il n'y a que des lignes de ce type et un résultat fini du même style, il sert
+  de base et seules ces cases sont refaites. Ligne sans numéro : toutes les cases. Ajouté à la fin de la consigne Qwen
+  (`QWEN_NOTE`), au début du prompt SDXL. Décrire ce qu'il faut voir : « pas un tigre » garde un visage de tigre.
 - **Méthode SDXL** : cases trouvées en suivant le blanc de la page depuis les bords (`find_panels`), une case à la fois à
   ~1 Mpx ; image de départ sans l'encre (`remove_ink`), denoise 0,85, guidage 0,8 jusqu'à 80 % des étapes ; couleurs
   larges de l'original rendues (`keep_colours`) ; bulles d'origine recollées (`find_balloons`). Page entière d'un coup :

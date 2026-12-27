@@ -4,6 +4,8 @@
 //! egui is only initialised when first needed (Tab key, Ctrl+B, right click):
 //! it costs nothing at startup.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Order, Pos2, RichText, Vec2};
@@ -90,6 +92,8 @@ pub enum UiAction {
     ExposureReset,
     /// AI redraw: start, stop, original / redrawn, save the result.
     Redraw(Style),
+    /// Window where details are typed to guide the AI redraw.
+    OpenNote,
     RedrawCancel,
     RedrawToggle,
     RedrawSave,
@@ -128,6 +132,10 @@ pub struct UiState {
     pub ai: Option<(AiConfig, reimagine::Status)>,
     /// AI redraw or installation in progress (share done, text), drawn even without the menu.
     pub ai_busy: Option<AiBusy>,
+    /// Image whose details for the AI redraw are being typed (window open).
+    pub note_for: Option<PathBuf>,
+    /// Details typed for each image, kept until YannSee closes.
+    pub notes: HashMap<PathBuf, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +184,7 @@ impl UiState {
             || self.settings.is_some()
             || self.resume.is_some()
             || self.ai.is_some()
+            || self.note_for.is_some()
             || self.ai_busy.is_some()
             || self.toast_active()
             || self.copy.is_some()
@@ -198,12 +207,17 @@ impl UiState {
 
     /// Closes menu / settings. `true` if there was something to close.
     pub fn close_popups(&mut self) -> bool {
-        let had = self.menu_at.is_some() || self.settings.is_some() || self.resume.is_some() || self.ai.is_some();
+        let had = self.menu_at.is_some()
+            || self.settings.is_some()
+            || self.resume.is_some()
+            || self.ai.is_some()
+            || self.note_for.is_some();
         self.menu_at = None;
         self.settings = None;
         self.capture = None;
         self.resume = None;
         self.ai = None;
+        self.note_for = None;
         had
     }
 }
@@ -458,6 +472,7 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
                         let label = format!("{}{}", style.label(), if again { "  (another version)" } else { "" });
                         pick(ui, idle, label, UiAction::Redraw(style));
                     }
+                    pick(ui, info.full_size.is_some(), "Prompt…".into(), UiAction::OpenNote);
                     if let Some((_, finished, shown)) = info.redrawn {
                         let label = if shown { "Show original" } else { "Show AI version" };
                         pick(ui, true, label.into(), UiAction::RedrawToggle);
@@ -530,6 +545,9 @@ pub fn draw(ctx: &Context, st: &mut UiState, info: &Info) -> Vec<UiAction> {
     if let Some((config, status)) = &st.ai {
         ai_window(ctx, config, status, st.ai_busy.as_ref().is_some_and(|b| b.install), &mut actions);
     }
+
+    // --- AI redraw: details typed by the user ------------------------------------------------
+    note_window(ctx, st, info, &mut actions);
 
     // --- Resume reading (comic reopened) ------------------------------------------------
     if let Some(r) = st.resume.clone() {
@@ -661,6 +679,53 @@ fn shortcuts_section(ui: &mut egui::Ui, st: &mut UiState) {
             st.key_note = None;
         }
     });
+}
+
+/// Window where the user guides the AI redraw. The text stays with the image until YannSee closes.
+fn note_window(ctx: &Context, st: &mut UiState, info: &Info, actions: &mut Vec<UiAction>) {
+    let Some(path) = st.note_for.clone() else { return };
+    // The text field takes the keyboard: Escape would only leave the field.
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let idle = st.ai_busy.is_none() && info.full_size.is_some();
+    let note = st.notes.entry(path).or_default();
+    egui::Window::new("AI redraw — précisions")
+        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            let field = egui::TextEdit::multiline(note)
+                .id_salt("ai-note")
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .hint_text("case 5 : l'animal est un léopard à taches noires");
+            let field = ui.add(field);
+            if ctx.memory(|m| m.focused().is_none()) && !close {
+                field.request_focus();
+            }
+            let help = "Dites ce qu'il faut voir (pas ce qu'il ne faut pas : « pas un tigre » attire le tigre), une \
+                        consigne par ligne. « case 5 : … » (ou « cases 2, 5 : … ») ne vaut que pour ces cases, \
+                        comptées dans le sens de lecture : si l'image est déjà redessinée, elles \
+                        seules sont refaites. Sans numéro, la consigne vaut pour toute l'image, qui est refaite.";
+            ui.label(RichText::new(help).color(DIM));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for style in [Style::Photo, Style::Cg] {
+                    if ui.add_enabled(idle, egui::Button::new(format!("Redessiner en {}", style.label()))).clicked() {
+                        actions.push(UiAction::Redraw(style));
+                        close = true;
+                    }
+                }
+                if ui.button("Effacer").clicked() {
+                    note.clear();
+                }
+                close |= ui.button("Fermer").clicked();
+            });
+        });
+    if close {
+        st.note_for = None;
+    }
+    st.notes.retain(|p, n| !n.trim().is_empty() || st.note_for.as_ref() == Some(p));
 }
 
 fn gb(bytes: u64) -> String {
@@ -843,6 +908,25 @@ mod tests {
         assert_eq!(click(&mut busy, &info(Some((Style::Cg, false, true))), "Save AI version"), Some(vec![]));
         assert_eq!(click(&mut busy, &info(None), "Photo"), Some(vec![]));
         assert_eq!(click(&mut busy, &info(None), "Arrêter"), Some(vec![UiAction::RedrawCancel]));
+    }
+
+    #[test]
+    fn note_window_starts_a_redraw() {
+        assert_eq!(click(&mut menu(), &info(None), "Prompt…"), Some(vec![UiAction::OpenNote]));
+        let path = PathBuf::from("page.jpg");
+        let open = |note: &str| UiState {
+            note_for: Some(path.clone()),
+            notes: [(path.clone(), note.to_string())].into(),
+            ..Default::default()
+        };
+        let mut st = open("case 5 : un léopard");
+        assert_eq!(click(&mut st, &info(None), "Redessiner en CG"), Some(vec![UiAction::Redraw(Style::Cg)]));
+        assert!(st.note_for.is_none() && st.notes[&path] == "case 5 : un léopard");
+        let mut st = open("x");
+        click(&mut st, &info(None), "Effacer");
+        assert!(st.note_for.is_some() && st.notes[&path].is_empty());
+        click(&mut st, &info(None), "Fermer");
+        assert!(st.note_for.is_none() && st.notes.is_empty());
     }
 
     #[test]

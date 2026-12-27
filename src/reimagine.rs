@@ -399,11 +399,13 @@ impl Ai {
         self.results.iter().find(|r| r.path == path)
     }
 
-    /// Starts redrawing an image. `exposure`: gain in stops for linear images.
+    /// Starts redrawing an image. `exposure`: gain in stops for linear images. `note`: details from the
+    /// user; when it only names panels ("case 5 : …"), the others are kept from the last result.
     pub fn start(
         &mut self,
         path: PathBuf,
         style: Style,
+        note: &str,
         exposure: f32,
         uploader: GpuUploader,
         max_texture: u32,
@@ -428,13 +430,16 @@ impl Ai {
         let worker = self.worker.as_ref().ok_or("processus IA absent")?;
         let n = worker.n;
         let (input, output) = (dir.join(format!("in{id}.png")), dir.join(format!("out{id}.png")));
+        let base = self.result(&path).filter(|r| r.style == style).and_then(|r| r.file.clone());
         let request = format!(
-            "run\t{id}\t{}\t{id}\t{}\t{}\t{}\t{}\n",
+            "run\t{id}\t{}\t{id}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             style.id(),
             crate::cache::archive::is_virtual(&path) as u8,
             checkpoint.display(),
             input.display(),
-            output.display()
+            output.display(),
+            base.unwrap_or_default().display(),
+            note_field(note)
         );
         crate::cache::trace(format_args!("IA dessin : {} {style:?}, {}", path.display(), checkpoint.display()));
         let (proxy, source) = (self.proxy.clone(), path.clone());
@@ -615,6 +620,13 @@ impl Ai {
     }
 }
 
+/// User text as one field of a request: no tab, lines separated by \x1f.
+fn note_field(note: &str) -> String {
+    let clean =
+        |l: &str| l.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string();
+    note.lines().map(clean).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\x1f")
+}
+
 /// Last non-empty line of a log (the message of a Python exception).
 fn last_line(log: &str) -> String {
     log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().chars().take(200).collect()
@@ -743,6 +755,12 @@ mod tests {
         let s = inspect(&config);
         assert!(s.ready() && s.qwen.len() == 1 && s.checkpoints.len() == 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn note_is_one_field() {
+        assert_eq!(note_field(" case 5 :\tun léopard\r\n\n  il pleut "), "case 5 : un léopard\x1fil pleut");
+        assert_eq!(note_field("\n"), "");
     }
 
     #[test]

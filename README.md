@@ -63,7 +63,9 @@ sur la nouvelle ; une même action peut avoir plusieurs touches).
 * **Redessiner en photo ou en CG** (clic droit → *AI redraw*, facultatif) : l'image est redessinée par
   **Qwen-Image-Edit 2511** s'il est installé (le plus fidèle au dessin), sinon par SDXL guidé par le trait. Une page de BD est traitée case par case (les cases s'affichent au fur et à mesure) et ses bulles
   d'origine sont remises en place. Le même menu montre l'original, relance une autre version ou enregistre le résultat ;
-  le fichier d'origine n'est jamais modifié. Demande une carte NVIDIA (8 Go de mémoire vidéo ou plus).
+  le fichier d'origine n'est jamais modifié. *Prompt…* ouvre un champ pour guider l'IA quand elle se trompe, une
+  consigne par ligne : « case 5 : l'animal est un léopard » ne refait que cette case (comptée dans le sens de lecture)
+  et garde les autres ; sans numéro, la consigne vaut pour toute l'image. Avec SDXL, écrire plutôt en anglais. Demande une carte NVIDIA (8 Go de mémoire vidéo ou plus).
   Au premier usage, choisissez un dossier : un **ComfyUI** déjà installé est utilisé tel quel ; sinon YannSee y
   installe le nécessaire (environ 13 Go à télécharger, 17 Go sur le disque) après votre accord. *AI settings…* permet
   de choisir le modèle : Qwen-Image-Edit ou une variante de SDXL (RealVisXL, Juggernaut, DreamShaper XL, Pony…).

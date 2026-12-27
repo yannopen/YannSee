@@ -7,7 +7,8 @@ nothing is written into that folder. Started by YannSee (src/reimagine.rs):
     python yannsee_ai.py --comfy <ComfyUI folder> --serve
 
 Protocol: UTF-8 lines, tab-separated fields. Requests on stdin:
-    run <id> <photo|cg> <seed> <comic 0|1> <checkpoint> <input> <output>
+    run <id> <photo|cg> <seed> <comic 0|1> <checkpoint> <input> <output> <previous result or empty> <note>
+        note: details from the user, lines separated by \\x1f (see `read_note`)
     cancel
 Answers on stdout:
     ready | progress <0-1> <seconds left or -1> <text> | partial <id> <file>
@@ -58,12 +59,13 @@ QWEN = {
     "cg": "Transform this comic drawing into a high-end 3D animated movie still, stylized 3D characters, soft global "
     "illumination, detailed materials. Remove all ink outlines.",
 }
-# Tuned on comic panels: "speech balloon" makes the model invent some, "dark-skinned" darkens everybody.
+# Tuned on comic panels: "speech balloon" makes the model invent some, any word about skin tone darkens everybody.
 QWEN_KEEP = (
     " Keep exactly the same framing, composition and poses. Each person keeps their own age, face, hair and clothes. "
-    "Keep all colours and the same background. Match every person's skin tone to the drawing: brown skin stays brown, "
-    "light skin stays light. Keep the lettering that is already drawn, where it is. Do not write anything else."
+    "Keep all colours and the same background. Keep the lettering that is already drawn, where it is. "
+    "Do not write anything else."
 )
+QWEN_NOTE = " Also: "
 QWEN_SHIFT = 3.1
 VAE_ROOM = 5e9  # bytes
 
@@ -82,6 +84,24 @@ def emit(*fields):
 
 def progress(text, value, left=None):
     emit("progress", f"{value:.3f}", -1 if left is None else round(left), text)
+
+
+def read_note(note, count):
+    """Details typed by the user: (text for each panel, panels named). A line "case 5: ..." (or
+    "cases 2, 5: ...") is for these panels only, any other line for all of them. The second value is
+    `None` as soon as one line is for all."""
+    texts, named, everywhere = [[] for _ in range(count)], set(), False
+    for line in filter(None, (s.strip() for s in note.splitlines())):
+        m = re.match(r"(?:cases?|panels?)\s*(\d+(?:\s*(?:,|et|and|&|\s)\s*\d+)*)\s*:\s*(.+)", line, re.IGNORECASE)
+        chosen = {int(v) for v in re.findall(r"\d+", m[1])} if m else set(range(1, count + 1))
+        if m and not chosen <= set(range(1, count + 1)):
+            wrong = max(chosen) if max(chosen) > count else 0
+            raise RuntimeError(f"case {wrong} introuvable : {count} case{'s' * (count > 1)} dans cette image")
+        everywhere |= not m
+        named |= chosen
+        for n in chosen:
+            texts[n - 1].append(m[2] if m else line)
+    return [" ".join(t) for t in texts], None if everywhere or not named else {n - 1 for n in named}
 
 
 def find_file(folders, accept):
@@ -353,7 +373,7 @@ class Engine:
             self.vae = comfy.sd.VAE(sd=self.utils.load_torch_file(vae))
         self.checkpoint = path
 
-    def prepare_qwen(self, parts, text):
+    def prepare_qwen(self, parts, texts):
         """What the panels need before drawing, one step at a time for all of them: the text encoder (9 GB),
         the VAE and the image model would otherwise take each other's place in video memory at every panel."""
         import node_helpers
@@ -364,7 +384,7 @@ class Engine:
         what = "Lecture des cases" if len(parts) > 1 else "Lecture de l'image"
         ready = []
         with self.torch.inference_mode():
-            for n, img in enumerate(parts):
+            for n, (img, text) in enumerate(zip(parts, texts)):
                 self.mm.throw_exception_if_processing_interrupted()
                 progress(what, 0.05 + 0.04 * n / len(parts))
                 k = (MAX_PIXELS / (img.width * img.height)) ** 0.5
@@ -408,7 +428,7 @@ class Engine:
         return keep_colours(Image.fromarray(pixels), img, 0.4)
 
     def run(self, req):
-        from PIL import Image
+        from PIL import Image, ImageChops
 
         torch, nodes = self.torch, self.nodes
         style = STYLES[req["style"]]
@@ -420,8 +440,6 @@ class Engine:
         if "pony" in name:
             positive = "score_9, score_8_up, score_7_up, rating_safe, " + positive
             negative = "score_4, score_5, score_6, rating_explicit, source_anime, source_cartoon, " + negative
-        if req.get("prompt"):
-            positive = req["prompt"] + ", " + positive
 
         page = Image.open(req["input"]).convert("RGB")
         w0, h0 = page.size
@@ -436,6 +454,18 @@ class Engine:
         balloons = find_balloons(page).resize(size, Image.BILINEAR) if req.get("comic") or panels[0][1] else None
         result = page_big.copy()
 
+        notes, named = read_note(req.get("note") or "", len(panels))
+        if named and req.get("base") and os.path.isfile(req["base"]):
+            base = Image.open(req["base"]).convert("RGB")
+            if base.size == size:  # only the panels named are drawn again
+                result = base
+                panels = [p for n, p in enumerate(panels) if n in named]
+                notes = [t for n, t in enumerate(notes) if n in named]
+                parts_only = Image.new("L", size, 0)  # balloons of the other panels: already in place
+                for box, _ in panels:
+                    parts_only.paste(255, tuple(round(v * k) for v in box))
+                balloons = balloons and ImageChops.multiply(balloons, parts_only)
+
         parts = []
         for box, mask in panels:
             part = page.crop(box)
@@ -443,12 +473,14 @@ class Engine:
                 part = Image.composite(part, Image.new("RGB", part.size, "white"), mask.crop(box))
             parts.append(part)
         if qwen:
-            text = (req.get("prompt") or QWEN[req["style"]]) + QWEN_KEEP
-            ready = self.prepare_qwen(parts, text)
+            text = QWEN[req["style"]] + QWEN_KEEP
+            texts = [text + (f"{QWEN_NOTE}{note.rstrip('.')}." if note else "") for note in notes]
+            ready = self.prepare_qwen(parts, texts)
         else:
             with torch.inference_mode():
                 enc = nodes.CLIPTextEncode()
-                cond = enc.encode(self.clip, positive)[0], enc.encode(self.clip, negative)[0]
+                neg = enc.encode(self.clip, negative)[0]
+                ready = [(enc.encode(self.clip, f"({t}:1.2), {positive}" if t else positive)[0], neg) for t in notes]
         started = time.time()
         for n, (box, mask) in enumerate(panels):
 
@@ -463,7 +495,7 @@ class Engine:
             if qwen:
                 drawn = self.redraw_qwen(parts[n], ready[n], req, seed, report)
             else:
-                drawn = self.redraw(parts[n], cond, req, name, seed, report)
+                drawn = self.redraw(parts[n], ready[n], req, name, seed, report)
             x0, y0, x1, y1 = (round(v * k) for v in box)
             drawn = drawn.resize((x1 - x0, y1 - y0), Image.LANCZOS)
             result.paste(drawn, (x0, y0), mask and mask.crop(box).resize(drawn.size, Image.BILINEAR))
@@ -546,9 +578,10 @@ def serve(engine):
                 while not jobs.empty():
                     emit("cancelled", jobs.get_nowait()["id"])
                 engine.mm.interrupt_current_processing(True)
-            elif cmd == "run" and len(f) == 7:
-                keys = ("id", "style", "seed", "comic", "checkpoint", "input", "output")
+            elif cmd == "run" and len(f) == 9:
+                keys = ("id", "style", "seed", "comic", "checkpoint", "input", "output", "base", "note")
                 req = dict(zip(keys, f))
+                req["note"] = req["note"].replace("\x1f", "\n")
                 jobs.put({**req, "id": int(req["id"]), "seed": int(req["seed"]), "comic": req["comic"] == "1"})
         os._exit(0)  # YannSee is gone
 
@@ -575,8 +608,10 @@ def main():
     for k in ("denoise", "control", "control_end", "cfg"):
         p.add_argument("--" + k.replace("_", "-"), type=float)
     p.add_argument("--steps", type=int)
+    p.add_argument("--note", help="details, same form as in YannSee")
+    p.add_argument("--base", help="previous result, to draw only the panels named in the note")
     a = p.parse_args()
-    for k in ("input", "output", "checkpoint"):
+    for k in ("input", "output", "checkpoint", "base"):
         if getattr(a, k):
             setattr(a, k, os.path.abspath(getattr(a, k)))
     for stream in (sys.stdin, sys.stdout, sys.stderr):
